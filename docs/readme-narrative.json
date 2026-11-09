@@ -1,0 +1,59 @@
+{
+    "whatThisPluginAdds": {
+        "text": "Voyager Importer inspects a Voyager database, previews migration counts without loading Voyager classes, and runs guarded imports of supported content that can be rolled back.",
+        "evidence": [
+            "src/Actions/InventoryVoyagerAction.php",
+            "src/Actions/PreviewVoyagerAction.php"
+        ]
+    },
+    "surfaceOutcome": {
+        "text": "Operators review an inventory and a preview, then run `voyager-importer:import --execute` after a confirmation; each execution is a recorded session that can be rolled back.",
+        "evidence": [
+            "src/Console/InventoryVoyagerCommand.php",
+            "src/Console/ImportVoyagerCommand.php"
+        ]
+    },
+    "whyItMatters": {
+        "developers": {
+            "text": "A typed contributor contract provides a place to describe host-specific mappings.",
+            "evidence": [
+                "src/Contracts/VoyagerImportContributor.php",
+                "tests/Unit/ContributorTest.php"
+            ]
+        },
+        "teams": {
+            "text": "A preview shows migration teams the source counts before any import is attempted, and an executed import can be rolled back.",
+            "evidence": ["tests/Unit/PreviewTest.php"]
+        }
+    },
+    "troubleshooting": [
+        {
+            "symptom": "Execution refuses the source label or reports a changed server",
+            "cause": "The label is unknown, or it is bound to a different database server",
+            "check": "Compare the label and connection with those used for the earlier session",
+            "fix": "Reuse the original label; if the source has genuinely moved rerun with `--repoint-source`, or use `--new-source` to bind a server registered to another label",
+            "evidence": ["src/Console/ImportVoyagerCommand.php"]
+        },
+        {
+            "symptom": "Duplicate permission keys appear as skipped",
+            "cause": "Voyager permissions rows repeat a key",
+            "check": "Read the skipped count in the session result",
+            "fix": "No action is needed; each key is imported once and repeats are counted as skipped duplicates",
+            "evidence": ["src/Actions/ImportVoyagerContributorTablesAction.php"]
+        },
+        {
+            "symptom": "A column such as avatar is reported as unmapped",
+            "cause": "The destination table has no such column",
+            "check": "Check the destination users table",
+            "fix": "Add the column, or rerun with `--skip-unmapped` to record the skipped field names",
+            "evidence": ["src/Actions/MapVoyagerColumnsAction.php"]
+        },
+        {
+            "symptom": "Execution fails",
+            "cause": "A source row or destination write was rejected",
+            "check": "Read the `Cause:` line, which names the exception class and, for a database error, its SQLSTATE and driver code without row values",
+            "fix": "Fix the cause, then resume with `--session=<uuid>` and the same `--connection` and `--source-label`",
+            "evidence": ["src/Console/ImportVoyagerCommand.php"]
+        }
+    ]
+}

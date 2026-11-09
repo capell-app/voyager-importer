@@ -1,0 +1,6 @@
+# Marketplace screenshots declared in capell.json must ship in package archives.
+/tests export-ignore
+/workbench export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore

@@ -1,0 +1,15 @@
+{
+    "package": "voyager-importer",
+    "composerName": "capell-app/voyager-importer",
+    "generatedFor": "deployment-screenshot-runner",
+    "requiresInstalledPackage": true,
+    "outputDirectory": "packages/voyager-importer/docs/screenshots",
+    "entries": [],
+    "notCaptured": [
+        {
+            "id": "voyager-preview-command",
+            "surface": "console",
+            "reason": "The preview and execution commands have no installed application screen to capture; capture evidence remains pending."
+        }
+    ]
+}

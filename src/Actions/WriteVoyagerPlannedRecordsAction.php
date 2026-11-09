@@ -1,0 +1,399 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Capell\VoyagerImporter\Actions;
+
+use Capell\Core\Models\Media;
+use Capell\Core\Models\Page;
+use Capell\Core\Models\PageUrl;
+use Capell\Core\Models\Site;
+use Capell\Core\Models\Translation;
+use Capell\Core\Support\TableName;
+use Capell\MigrationAssistant\Actions\StoreImportedMediaAction;
+use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
+use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
+use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\SourceKeyImporter;
+use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
+use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
+use Capell\VoyagerImporter\Models\ImportedRolePermission;
+use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Throwable;
+
+final class WriteVoyagerPlannedRecordsAction
+{
+    /**
+     * @param  list<VoyagerPlannedRecord>  $records
+     * @param  array<string, ImportSession>  $sessions
+     * @return array<string, array<string, int>>
+     */
+    public function handle(DatabaseSourceManifest $source, array $records, array $sessions): array
+    {
+        $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required for declarative imports.');
+        $counts = [];
+        $seen = [];
+        foreach ($records as $record) {
+            $plan->assertTargetClass($record->targetClass);
+            $scope = $record->siteId === null ? 'global' : 'site:' . $record->siteId;
+            $session = $sessions[$scope] ?? throw new ImportRefusedException('A declared record has no matching session scope.');
+            $key = $source->sourceKey(VoyagerPlannedRecord::identity($record->sourceId));
+            $unique = $scope . ':' . $record->entity . ':' . $key;
+            if (isset($seen[$unique])) {
+                throw new ImportRefusedException('Duplicate declarative source identity.');
+            }
+
+            $seen[$unique] = true;
+            $attributes = $record->attributes;
+            foreach ($record->references as $field => $reference) {
+                $mapping = DB::connection($plan->writerConnection)->table(TableName::resolve('import_source_keys'))
+                    ->where('source_environment', $session->source_environment)->where('source_identity', $source->sourceIdentity)
+                    ->where('site_scope', $reference['scope'])->where('entity_type', $reference['entity'])
+                    ->where('source_key_hash', hash('sha256', $source->sourceKey(VoyagerPlannedRecord::identity($reference['key']))))->first();
+                if ($mapping === null || $mapping->target_class !== $reference['class']) {
+                    throw new ImportRefusedException('A declared foreign-key source reference is unavailable.');
+                }
+
+                Arr::set($attributes, $field, ctype_digit((string) $mapping->target_id) ? (int) $mapping->target_id : $mapping->target_id);
+            }
+
+            $model = new $record->targetClass;
+            $columns = $model->getConnection()->getSchemaBuilder()->getColumnListing($model->getTable());
+            if ($record->mediaPath === null && (array_diff(array_keys($attributes), $columns) !== [] || ($record->siteId !== null && isset($attributes['site_id']) && $attributes['site_id'] !== $record->siteId))) {
+                throw new ImportRefusedException('Declared attributes do not match the planned target schema or site.');
+            }
+
+            if ($record->adoptBefore !== null) {
+                $outcome = $this->setting($source, $session, $record, $key, $attributes);
+            } elseif ($record->existingId !== null) {
+                $outcome = $this->reference($source, $session, $record, $key, $attributes);
+            } elseif ($record->mediaPath !== null) {
+                $outcome = $this->media($session, $record, $key, $attributes);
+            } elseif ($record->pivot) {
+                $outcome = $this->pivot($source, $session, $record, $key, $attributes);
+            } else {
+                $result = resolve(SourceKeyImporter::class)->import(
+                    $session,
+                    $record->entity,
+                    $key,
+                    $attributes,
+                    $record->targetClass,
+                    static function (Model $target) use ($attributes, $columns, $session, $plan): Model {
+                        if ($target instanceof Translation) {
+                            $ownerClass = Relation::getMorphedModel($attributes['translatable_type']) ?? $attributes['translatable_type'];
+                            $plan->assertTargetClass($ownerClass);
+                            $owner = $ownerClass::query()->withoutGlobalScopes()->findOrFail($attributes['translatable_id']);
+
+                            return resolve(SaveImportedVoyagerTranslationAction::class)->handle($target, $attributes, $owner, $session->user_id);
+                        }
+
+                        if ($target instanceof PageUrl) {
+                            $existing = PageUrl::query()->withoutGlobalScopes()->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->where('url', $attributes['url']);
+                            if ($target->exists) {
+                                $existing->whereKeyNot($target->getKey());
+                            }
+
+                            if ($existing->exists()) {
+                                throw new ImportRefusedException('A destination URL already exists outside this source mapping.');
+                            }
+                        }
+
+                        if (! $target->exists && $target instanceof Page) {
+                            if (($attributes['parent_id'] ?? null) !== null) {
+                                throw new ImportRefusedException('Declarative page hierarchy requires an explicit supported tree plan.');
+                            }
+
+                            $lastRoot = Page::query()->withoutGlobalScopes()->orderByDesc('_rgt')->lockForUpdate()->first(['_rgt']);
+                            $bound = $lastRoot === null ? 0 : ($lastRoot->getRgt() ?? 0);
+                            $target->forceFill(['parent_id' => null, '_lft' => $bound + 1, '_rgt' => $bound + 2]);
+                        }
+
+                        if (! $target->exists && in_array('uuid', $columns, true)) {
+                            $target->setAttribute('uuid', (string) Str::uuid());
+                        }
+
+                        $target->forceFill($attributes)->save();
+
+                        return $target;
+                    },
+                );
+                $outcome = $result->outcome;
+            }
+
+            $counts[$record->entity] ??= ['created' => 0, 'updated' => 0, 'skipped' => 0, 'conflict' => 0, 'failed' => 0];
+            $counts[$record->entity][$outcome]++;
+            if ($outcome === 'conflict') {
+                throw new ImportRefusedException('A destination record changed after import; no content was overwritten.');
+            }
+        }
+
+        return $counts;
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function setting(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    {
+        $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required.');
+        $class = resolve(ResolveInPlaceVoyagerSettingsTargetAction::class)->handle($plan->writerConnection);
+        if ($record->targetClass !== $class || $record->existingId === null || $record->siteId !== null) {
+            throw new ImportRefusedException('Only explicit migration-created settings defaults may be adopted.');
+        }
+
+        $db = DB::connection($plan->writerConnection);
+        $identity = ['site_scope' => 'global', 'source_environment' => $session->source_environment, 'entity_type' => $record->entity, 'source_key_hash' => hash('sha256', $key)];
+        $keys = $db->table(TableName::resolve('import_source_keys'));
+        $mapping = (clone $keys)->where($identity)->lockForUpdate()->first();
+        if ($mapping !== null) {
+            if ((string) $mapping->target_id !== (string) $record->existingId) {
+                throw new ImportRefusedException('An adopted settings identity changed.');
+            }
+
+            return resolve(SourceKeyImporter::class)->import(
+                $session,
+                $record->entity,
+                $key,
+                $attributes,
+                $class,
+                static function (Model $target) use ($attributes): Model {
+                    $target->forceFill($attributes)->save();
+
+                    return $target;
+                },
+            )->outcome;
+        }
+
+        $adoptBefore = $record->adoptBefore ?? throw new ImportRefusedException('An explicit settings baseline is required.');
+        if (array_keys($adoptBefore) !== ['group', 'name', 'locked', 'payload']) {
+            throw new ImportRefusedException('A pre-existing setting has no matching import provenance or known migration default.');
+        }
+
+        $target = $class::on($plan->writerConnection)->whereKey($record->existingId)->lockForUpdate()->firstOrFail();
+        foreach ($adoptBefore as $field => $expected) {
+            $actual = $field === 'locked' ? (bool) $target->getAttribute($field) : $target->getAttribute($field);
+            if ($actual !== $expected) {
+                throw new ImportRefusedException('A pre-existing setting differs from its migration default; it was not overwritten.');
+            }
+        }
+
+        $targetId = $target->getKey();
+        if (! is_int($targetId) && ! is_string($targetId)) {
+            throw new ImportRefusedException('An adopted settings record requires a scalar key.');
+        }
+
+        $before = $target->getAttributes();
+        $target->forceFill($attributes)->save();
+        $saved = $class::on($plan->writerConnection)->whereKey($target->getKey())->firstOrFail();
+        $keys->insert([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $class, 'target_id' => (string) $targetId, 'source_checksum' => $this->checksum($attributes), 'target_checksum' => $this->checksum($saved->getAttributes()), 'created_at' => now(), 'updated_at' => now()]);
+        $resolution = is_array($session->resolution_map) ? $session->resolution_map : [];
+        $adopted = is_array($resolution['adopted_settings'] ?? null) ? $resolution['adopted_settings'] : [];
+        $adopted[] = ['target_id' => $targetId, 'target_class' => $class, 'before_image' => $before, 'before_sha256' => $this->checksum($before)];
+        $resolution['adopted_settings'] = $adopted;
+        $session->forceFill(['resolution_map' => $resolution])->save();
+
+        return 'updated';
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function reference(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    {
+        if (! in_array($record->targetClass, [config('permission.models.role'), config('permission.models.permission')], true) || $record->siteId !== null) {
+            throw new ImportRefusedException('Only global generated permission and role records may be linked in place.');
+        }
+
+        $teamColumn = config('permission.column_names.team_foreign_key', 'team_id');
+        if (! is_string($teamColumn) || array_diff(array_keys($attributes), ['name', 'guard_name', $teamColumn]) !== []) {
+            throw new ImportRefusedException('Generated role references only accept their explicit name, guard and team identity.');
+        }
+
+        $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required.');
+        $db = DB::connection($plan->writerConnection);
+        $model = $record->targetClass::on($plan->writerConnection)->withoutGlobalScopes()->whereKey($record->existingId)->where($attributes)->lockForUpdate()->first();
+        if ($model === null) {
+            throw new ImportRefusedException('A generated permission or role reference is unavailable or changed.');
+        }
+
+        $identity = ['site_scope' => 'global', 'source_environment' => $session->source_environment, 'entity_type' => $record->entity, 'source_key_hash' => hash('sha256', $key)];
+        $keys = $db->table(TableName::resolve('import_source_keys'));
+        $mapping = (clone $keys)->where($identity)->lockForUpdate()->first();
+        $checksum = $this->checksum($attributes);
+        if ($mapping !== null && ($mapping->source_identity !== $source->sourceIdentity || $mapping->target_class !== $record->targetClass || (string) $mapping->target_id !== (string) $record->existingId || ! hash_equals($mapping->source_checksum, $checksum))) {
+            throw new ImportRefusedException('A generated permission or role mapping changed.');
+        }
+
+        if ($mapping === null) {
+            $keys->insert([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $record->targetClass, 'target_id' => (string) $record->existingId, 'source_checksum' => $checksum, 'target_checksum' => $this->checksum($model->getAttributes()), 'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        return $mapping === null ? 'created' : 'skipped';
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function media(ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    {
+        $mediaPath = $record->mediaPath;
+        if ($record->targetClass !== Media::class || $record->siteId === null || $mediaPath === null) {
+            throw new ImportRefusedException('Imported media requires a planned Media target and site.');
+        }
+
+        $disk = Storage::disk('public');
+        $root = realpath($disk->path(''));
+        $path = realpath($disk->path($mediaPath));
+        if (! is_string($root) || ! is_string($path) || ! str_starts_with($path, $root . DIRECTORY_SEPARATOR) || ! is_file($path)) {
+            throw new ImportRefusedException('A source media file is missing or outside the local public disk.');
+        }
+
+        [$stream, $size, $hash] = $this->snapshot($path);
+        try {
+            if ($hash !== ($attributes['checksum'] ?? null) || $size !== ($attributes['size'] ?? null)) {
+                throw new ImportRefusedException('A source media file changed since preview.');
+            }
+
+            $owner = Site::query()->findOrFail($record->siteId);
+            $journal = resolve(VoyagerMediaWriteJournal::class);
+            $result = resolve(SourceKeyImporter::class)->import(
+                $session,
+                $record->entity,
+                $key,
+                $attributes,
+                Media::class,
+                static function (Media $candidate) use ($stream, $mediaPath, $hash, $size, $owner, $journal, $attributes): Media {
+                    if ($candidate->exists) {
+                        throw new ImportRefusedException('Previously imported media cannot be replaced.');
+                    }
+
+                    $collection = $attributes['collection'] ?? 'default';
+                    if (! is_string($collection) || preg_match('/\A[a-z][a-z0-9_-]{0,63}\z/D', $collection) !== 1) {
+                        throw new ImportRefusedException('An imported media collection is unavailable.');
+                    }
+
+                    $media = StoreImportedMediaAction::run($stream, basename($mediaPath), 'sha256-' . $hash, $size, $owner, $collection, $candidate, $journal->record(...));
+                    if (isset($attributes['name']) && is_string($attributes['name'])) {
+                        $media->name = $attributes['name'];
+                    }
+
+                    if (isset($attributes['custom_properties']) && is_array($attributes['custom_properties'])) {
+                        $media->custom_properties = [...$media->custom_properties, ...$attributes['custom_properties']];
+                    }
+
+                    $media->save();
+
+                    return $media;
+                },
+            );
+            $target = Media::query()->withoutGlobalScopes()->findOrFail($result->targetId);
+            if (! Storage::disk($target->disk)->exists($target->getPathRelativeToRoot())) {
+                throw new ImportRefusedException('An imported media binary is unavailable.');
+            }
+
+            return $result->outcome;
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    /** @return array{resource, int, string} */
+    private function snapshot(string $path): array
+    {
+        // capell-security-scan: local-stream realpath is constrained to the local public disk before snapshotting.
+        $input = fopen($path, 'rb');
+        $snapshot = fopen('php://temp/maxmemory:2097152', 'w+b');
+        if ($input === false || $snapshot === false) {
+            if (is_resource($input)) {
+                fclose($input);
+            }
+
+            if (is_resource($snapshot)) {
+                fclose($snapshot);
+            }
+
+            throw new ImportRefusedException('A source media file cannot be buffered.');
+        }
+
+        $size = 0;
+        $hash = hash_init('sha256');
+        try {
+            while (! feof($input)) {
+                $chunk = fread($input, 1048576);
+                if (! is_string($chunk)) {
+                    throw new ImportRefusedException('A source media file cannot be read.');
+                }
+
+                $size += strlen($chunk);
+                if ($size > config('migration-assistant.limits.max_media_bytes', 50 * 1024 * 1024) || fwrite($snapshot, $chunk) !== strlen($chunk)) {
+                    throw new ImportRefusedException('A source media file exceeds its import limit or cannot be buffered.');
+                }
+
+                hash_update($hash, $chunk);
+            }
+
+            rewind($snapshot);
+        } catch (Throwable $throwable) {
+            fclose($snapshot);
+            throw $throwable;
+        } finally {
+            fclose($input);
+        }
+
+        return [$snapshot, $size, hash_final($hash)];
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function pivot(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    {
+        if (! in_array($record->targetClass, [ImportedRoleAssignment::class, ImportedRolePermission::class], true)) {
+            throw new ImportRefusedException('Only declared permission pivots support composite target identities.');
+        }
+
+        $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required.');
+        $db = DB::connection($plan->writerConnection);
+        $identity = ['site_scope' => $record->siteId === null ? 'global' : 'site:' . $record->siteId, 'source_environment' => $session->source_environment, 'entity_type' => $record->entity, 'source_key_hash' => hash('sha256', $key)];
+        $keys = $db->table(TableName::resolve('import_source_keys'));
+        $mapping = (clone $keys)->where($identity)->lockForUpdate()->first();
+        $checksum = $this->checksum($attributes);
+        $table = (new $record->targetClass)->getTable();
+        if ($mapping !== null && ($mapping->source_identity !== $source->sourceIdentity || $mapping->target_class !== $record->targetClass || ! hash_equals($mapping->source_checksum, $checksum))) {
+            throw new ImportRefusedException('A previously imported permission pivot changed.');
+        }
+
+        $exists = $db->table($table)->where($attributes)->exists();
+        if ($mapping !== null && ! $exists) {
+            throw new ImportRefusedException('A previously imported permission pivot was removed.');
+        }
+
+        if (! $exists) {
+            $db->table($table)->insert($attributes);
+        }
+
+        if ($mapping === null) {
+            $keys->insert([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $record->targetClass, 'target_id' => json_encode($attributes, JSON_THROW_ON_ERROR), 'source_checksum' => $checksum, 'target_checksum' => $checksum, 'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        return $exists ? 'skipped' : 'created';
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private function checksum(array $attributes): string
+    {
+        $normalise = static function (mixed $value) use (&$normalise): mixed {
+            if (is_array($value)) {
+                if (! array_is_list($value)) {
+                    ksort($value);
+                }
+
+                foreach ($value as $key => $child) {
+                    $value[$key] = $normalise($child);
+                }
+            }
+
+            return $value;
+        };
+
+        return hash('sha256', json_encode($normalise($attributes), JSON_THROW_ON_ERROR));
+    }
+}

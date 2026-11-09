@@ -1,0 +1,171 @@
+{
+    "manifest-version": 3,
+    "name": "capell-app/voyager-importer",
+    "slug": "voyager-importer",
+    "displayName": "Voyager Importer",
+    "kind": "package",
+    "capellApiVersion": "^1.0",
+    "version": "1.0.0",
+    "description": "Inspect Voyager databases and import supported content.",
+    "product": {
+        "group": "Capell Operations",
+        "tier": "free",
+        "bundle": "operations"
+    },
+    "namespace": "Capell\\VoyagerImporter",
+    "surfaces": ["admin", "console"],
+    "dependencies": {
+        "requires": [
+            "capell-app/admin",
+            "capell-app/core",
+            "capell-app/migration-assistant"
+        ],
+        "supports": [
+            "capell-app/blog",
+            "capell-app/html-cache",
+            "capell-app/navigation"
+        ],
+        "conflicts": []
+    },
+    "providers": {
+        "metadata": ["Capell\\VoyagerImporter\\VoyagerImporterServiceProvider"],
+        "install": [
+            "Capell\\VoyagerImporter\\Providers\\ConsoleServiceProvider"
+        ],
+        "runtime": ["Capell\\VoyagerImporter\\VoyagerImporterServiceProvider"],
+        "admin": [],
+        "frontend": []
+    },
+    "contributes": [
+        {
+            "type": "console-command",
+            "class": "Capell\\VoyagerImporter\\Manifest\\VoyagerImporterConsoleCommandContribution",
+            "commands": [
+                "voyager-importer:inventory",
+                "voyager-importer:import",
+                "voyager-importer:reconcile-legacy",
+                "voyager-importer:make-resource"
+            ],
+            "commandClasses": [
+                "Capell\\VoyagerImporter\\Console\\InventoryVoyagerCommand",
+                "Capell\\VoyagerImporter\\Console\\ImportVoyagerCommand",
+                "Capell\\VoyagerImporter\\Console\\ReconcileLegacyVoyagerCommand",
+                "Capell\\VoyagerImporter\\Console\\MakeVoyagerResourceCommand"
+            ]
+        }
+    ],
+    "database": {
+        "migrations": false,
+        "settings": false,
+        "requiredTables": []
+    },
+    "commands": {
+        "install": null,
+        "setup": null,
+        "demo": "voyager-importer:inventory",
+        "doctor": null,
+        "import": "voyager-importer:import"
+    },
+    "settings": [],
+    "permissions": [],
+    "capabilities": [
+        "voyager-schema-detection",
+        "voyager-inventory",
+        "voyager-preview",
+        "voyager-import"
+    ],
+    "security": {
+        "riskTier": "sensitive",
+        "publicSurface": {
+            "routeNames": [],
+            "auth": "none",
+            "csrfExemptRoutes": [],
+            "signedRoutes": [],
+            "tokenizedRoutes": [],
+            "webhookRoutes": [],
+            "throttledRoutes": []
+        },
+        "sensitiveData": {
+            "encryptedFields": [],
+            "hashedTokenFields": [],
+            "redactedOutputClasses": [
+                "Capell\\VoyagerImporter\\Actions\\DetectVoyagerUrlConflictsAction",
+                "Capell\\VoyagerImporter\\Actions\\InventoryVoyagerAction"
+            ],
+            "plaintextJustifications": []
+        },
+        "publicOutput": {
+            "cacheSafe": true,
+            "forbidAuthoringSurface": true,
+            "forbidSecrets": true,
+            "forbidPublicBladeQueries": true
+        },
+        "externalHttpClients": {
+            "requiresTimeouts": false,
+            "requiresSecretRedaction": false,
+            "clients": []
+        },
+        "adminSurface": {
+            "authorization": "panel-auth",
+            "permissions": []
+        }
+    },
+    "performance": {
+        "frontendRenderBudgetMs": 0,
+        "adminQueryBudget": 40,
+        "cacheTags": [],
+        "cacheSafety": {
+            "cacheable": false,
+            "variesBy": [],
+            "sensitiveOutput": false,
+            "invalidationSources": [],
+            "queueInvalidation": false
+        }
+    },
+    "healthChecks": [
+        {
+            "key": "voyager-importer.database-executor",
+            "label": "Voyager Importer database executor is compatible with Migration Assistant and resolvable.",
+            "class": "Capell\\VoyagerImporter\\Health\\VoyagerImporterHealthCheck",
+            "severity": "critical",
+            "surface": "admin"
+        }
+    ],
+    "commercial": {
+        "proposedLicense": "free",
+        "requestedCertification": "first-party",
+        "supportPolicy": "priority",
+        "privateDocsRequested": true
+    },
+    "marketplace": {
+        "summary": "Inspect Voyager databases, preview a migration, then import supported content with rollback.",
+        "description": "Inspect Voyager database metadata, plan a migration without loading Voyager, and run guarded imports of supported content that can be rolled back.",
+        "problem": "Our migration team needs to understand a Voyager database before moving its content.",
+        "outcome": "Our team has a Voyager inventory and migration preview to review.",
+        "faq": [
+            {
+                "question": "What can operators review before migration?",
+                "answer": "Operators can review a database inventory and preview migration counts."
+            },
+            {
+                "question": "Does inspection load Voyager classes?",
+                "answer": "The importer inspects the Voyager database without loading Voyager classes."
+            },
+            {
+                "question": "How can host-specific mappings be described?",
+                "answer": "A typed contributor contract provides a place to describe host-specific mappings."
+            }
+        ],
+        "screenshots": [
+            {
+                "path": "docs/assets/marketplace/extension-card.jpg",
+                "alt": "Voyager Importer extension preview image",
+                "caption": "Voyager Importer extension preview for Marketplace cards."
+            }
+        ],
+        "categories": ["admin", "console", "operations"]
+    },
+    "contributionTraceability": {
+        "deferredContributions": []
+    }
+}
