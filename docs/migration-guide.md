@@ -176,7 +176,6 @@ Read the report first, then dry-run it, and only then execute it. Review the res
 | The import process was killed mid-run            | The database rolled back, but copied media files stayed       | Run the same import again. It first removes media files that the killed run created and never committed, using the journal in `storage/framework/voyager-importer`   |
 | Legacy provenance stops execution                | Earlier alias-based keys cannot prove their source            | Do not reuse the mappings for another source; see the admin guide                                                                                                    |
 
-
 ## Experimental import into the same physical database
 
 The explicit-profile `--in-place` path supports **settings only on MariaDB 10.11**.
@@ -222,7 +221,6 @@ Rollback uses the signed original physical plan, and refuses alias, privilege,
 schema or topology changes. This capability is a bounded local migration path;
 complete Voyager in-place support and production-engine readiness require the
 remaining entity/contributor and deployment-specific evidence.
-
 
 ### Dedicated restricted CLI process
 

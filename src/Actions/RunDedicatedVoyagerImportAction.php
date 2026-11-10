@@ -53,10 +53,18 @@ final class RunDedicatedVoyagerImportAction
             array_push($classes, Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class);
         }
         if (in_array('posts', $options->only, true)) {
-            $classes[] = Article::class;
+            if (CapellCore::isPackageAvailable('capell-app/blog')) {
+                $classes[] = Article::class;
+            } else {
+                throw InPlaceDatabaseRefusalReason::Unsupported->exception('Importing posts needs the Blog package.');
+            }
         }
         if (in_array('menus', $options->only, true)) {
-            $classes[] = Navigation::class;
+            if (CapellCore::isPackageAvailable('capell-app/navigation')) {
+                $classes[] = Navigation::class;
+            } else {
+                throw InPlaceDatabaseRefusalReason::Unsupported->exception('Importing menus needs the Navigation package.');
+            }
         }
         if (in_array('redirects', $options->only, true)) {
             $classes[] = PageUrl::class;
@@ -64,7 +72,7 @@ final class RunDedicatedVoyagerImportAction
         if (in_array('media', $options->only, true)) {
             $classes[] = Media::class;
         }
-        if ($siteOwned && CapellCore::isPackageEnabled('capell-app/html-cache')) {
+        if ($siteOwned && CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
             $classes[] = StaleCachedUrl::class;
         }
         $classes = array_values(array_unique($classes));
