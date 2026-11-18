@@ -26,28 +26,34 @@ final class InventoryVoyagerAction
                         $relationships[] = ['field' => $row->field, 'type' => is_array($relationshipDetails) ? ($relationshipDetails['type'] ?? null) : null, 'table' => is_array($relationshipDetails) ? ($relationshipDetails['table'] ?? null) : null];
                     }
                 }
+
                 $breads[] = ['name' => $type->name, 'rows' => $rows->count(), 'relationships' => $rows->where('type', 'relationship')->count(), 'relationship_rows' => $relationships, 'details_keys' => is_array($details) ? array_keys($details) : []];
             }
         }
+
         $settings = [];
-        if ($schema->hasTable('settings')) {
+        // Capell's own Spatie `settings` table has no `key` column; only Voyager's settings are inventoried.
+        if ($schema->hasTable('settings') && $schema->hasColumn('settings', 'key')) {
             foreach ($connection->table('settings')->get(['key', 'type', ...($schema->hasColumn('settings', 'group') ? ['group'] : [])]) as $setting) {
                 // Values are never read into reports, including apparently non-secret values.
                 $settings[] = ['key' => preg_match('/token|secret|password|api[._-]?key|credential/i', (string) $setting->key) ? '[redacted]' : $setting->key, 'group' => $setting->group ?? null, 'type' => $setting->type ?? null];
             }
         }
+
         $menus = [];
         if ($schema->hasTable('menus')) {
             foreach ($connection->table('menus')->get() as $menu) {
                 $menus[] = ['name' => $menu->name, 'items' => $schema->hasTable('menu_items') ? $connection->table('menu_items')->where('menu_id', $menu->id)->count() : 0];
             }
         }
+
         $tables = array_map(static fn (array $table): string => $table['name'], $schema->getTables());
 
         $unsupported = [];
         foreach (array_values(array_diff($tables, self::VOYAGER_TABLES)) as $table) {
             $unsupported[] = ['item' => $table, 'reason' => (string) __('capell-voyager-importer::commands.custom_table')];
         }
+
         foreach ($menus as $menu) {
             if ($menu['name'] === 'admin') {
                 $unsupported[] = ['item' => 'admin', 'reason' => (string) __('capell-voyager-importer::commands.admin_menu')];

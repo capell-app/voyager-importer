@@ -12,6 +12,7 @@ use Capell\Navigation\Models\Navigation;
 use Capell\Tests\Fixtures\Models\User;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerTestValues;
+use Capell\VoyagerImporter\Tests\Support\NavigationMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -24,20 +25,22 @@ it('reports the excluded admin menu and skips other menus when Navigation is abs
     $source->table('menus')->insert(['id' => 2, 'name' => 'main']);
     $site = Site::factory()->create();
     $preview = ['--connection' => 'voyager_fixture', '--only' => 'menus', '--json' => true];
-    expect(Artisan::call('voyager-importer:import', $preview))->toBe(0)
-        ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'planned.menus'))->toBe(1);
+    expect(Artisan::call('voyager-importer:import', $preview))->toBe(0);
+    $planned = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect(data_get($planned, 'planned.menus'))->toBe(1)
+        ->and(data_get($planned, 'skipped_without_package'))->toBe(['menus' => 'capell-app/navigation']);
     expect(Artisan::call('voyager-importer:import', [...$preview, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id]))->toBe(0);
     $result = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
     expect(data_get($result, 'entities.menus.skipped'))->toBe(1)
-        ->and(data_get($result, 'admin_menus_excluded'))->toBe(1);
+        ->and(data_get($result, 'admin_menus_excluded'))->toBe(1)
+        ->and(json_encode(data_get($result, 'warnings'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))->toContain('capell-app/navigation');
 });
 
 it('imports nested menus with named route parameters and rolls them back', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     Route::get('/fixture/{slug}', static fn (): string => '')->name('fixture.page');
     Route::getRoutes()->refreshNameLookups();
     $source = VoyagerFixture::load('1.8.0');
@@ -61,6 +64,7 @@ it('imports nested menus with named route parameters and rolls them back', funct
     if (! $items instanceof DataCollection) {
         throw new LogicException('Expected a navigation item collection.');
     }
+
     $items = $items->toArray();
     expect(data_get($items, '0.label'))->toBe('Parent')
         ->and(data_get($items, '0.children.0.label'))->toBe('Child')
@@ -75,9 +79,8 @@ it('imports nested menus with named route parameters and rolls them back', funct
 it('preserves external menu links as external navigation items', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'external']);
     $source->table('menu_items')->insert(['id' => 2, 'menu_id' => 2, 'title' => 'External', 'url' => 'https://example.test/path', 'parent_id' => 0, 'order' => 1]);
@@ -88,6 +91,7 @@ it('preserves external menu links as external navigation items', function (): vo
     if (! $items instanceof DataCollection) {
         throw new LogicException('Expected a navigation item collection.');
     }
+
     $items = $items->toArray();
     expect(data_get($items, '0.type'))->toBe('external_link')->and(data_get($items, '0.data.url'))->toBe('https://example.test/path');
 });
@@ -95,9 +99,8 @@ it('preserves external menu links as external navigation items', function (): vo
 it('imports URL-less group items as anchor links instead of refusing the menu', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'grouped']);
     $source->table('menu_items')->insert([
@@ -111,6 +114,7 @@ it('imports URL-less group items as anchor links instead of refusing the menu', 
     if (! $items instanceof DataCollection) {
         throw new LogicException('Expected a navigation item collection.');
     }
+
     $items = $items->toArray();
     expect(data_get($items, '0.data.url'))->toBe('#')->and(data_get($items, '0.children.0.data.url'))->toBe('/child');
 });
@@ -118,9 +122,8 @@ it('imports URL-less group items as anchor links instead of refusing the menu', 
 it('skips items with unavailable routes and their children only when unmapped data may be skipped', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'legacy']);
     $source->table('menu_items')->insert([
@@ -134,10 +137,12 @@ it('skips items with unavailable routes and their children only when unmapped da
     expect(Artisan::call('voyager-importer:import', $options))->not->toBe(0);
     expect(Navigation::query()->where('key', 'legacy')->exists())->toBeFalse();
     expect(Artisan::call('voyager-importer:import', [...$options, '--skip-unmapped' => true]))->toBe(0);
+
     $items = Navigation::query()->where('key', 'legacy')->firstOrFail()->items;
     if (! $items instanceof DataCollection) {
         throw new LogicException('Expected a navigation item collection.');
     }
+
     $items = $items->toArray();
     expect($items)->toHaveCount(1)->and(data_get($items, '0.label'))->toBe('Kept');
 });
@@ -145,15 +150,15 @@ it('skips items with unavailable routes and their children only when unmapped da
 it('refuses a menu whose key is held by a soft-deleted destination navigation', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'trashed']);
     $site = Site::factory()->create();
     $blueprint = Blueprint::factory()->navigation()->default()->create();
     $trashed = Navigation::query()->forceCreate(['key' => 'trashed', 'name' => 'Old', 'site_id' => $site->id, 'language_id' => $site->language_id, 'blueprint_id' => $blueprint->id, 'items' => []]);
     $trashed->delete();
+
     expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--only' => 'menus', '--json' => true, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id]))->not->toBe(0);
     expect(Navigation::query()->where('key', 'trashed')->exists())->toBeFalse()
         ->and(Navigation::onlyTrashed()->where('key', 'trashed')->count())->toBe(1);
@@ -162,9 +167,8 @@ it('refuses a menu whose key is held by a soft-deleted destination navigation', 
 it('maps menu targets and reports unmapped icon classes without their values', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'main']);
     $source->table('menu_items')->insert(['id' => 2, 'menu_id' => 2, 'title' => 'Link', 'url' => '/link', 'order' => 1, 'target' => '_blank', 'icon_class' => 'synthetic-icon-value']);
@@ -176,6 +180,7 @@ it('maps menu targets and reports unmapped icon classes without their values', f
     if (! $items instanceof DataCollection) {
         throw new LogicException('Expected a navigation item collection.');
     }
+
     expect(data_get($items->toArray(), '0.data.target'))->toBe('_blank')
         ->and($output)->toContain('menu_items:2:icon_class')->not->toContain('synthetic-icon-value');
 });

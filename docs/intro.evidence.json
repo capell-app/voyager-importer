@@ -1,0 +1,114 @@
+[
+    {
+        "claim": "Before Capell writes anything, you get a report of what your old Voyager database holds, from its content types and menus to the custom tables that will stay behind.",
+        "evidence": [
+            "src/Console/InventoryVoyagerCommand.php",
+            "src/Actions/InventoryVoyagerAction.php",
+            "resources/lang/en/commands.php"
+        ]
+    },
+    {
+        "claim": "Then you preview the import and, once it looks right, run it.",
+        "evidence": [
+            "src/Actions/PreviewVoyagerAction.php",
+            "src/Console/ImportVoyagerCommand.php"
+        ]
+    },
+    {
+        "claim": "A developer does this from the command line, with no screen in the admin.",
+        "evidence": [
+            "src/Console/ImportVoyagerCommand.php",
+            "src/Console/InventoryVoyagerCommand.php",
+            "src/Providers/ConsoleServiceProvider.php"
+        ]
+    },
+    {
+        "claim": "Start with a restored copy of the Voyager database, meaning the old site's database loaded as a copy the import reads.",
+        "evidence": [
+            "src/Console/ImportVoyagerCommand.php",
+            "src/Actions/DetectVoyagerSchemaAction.php",
+            "resources/lang/en/commands.php"
+        ]
+    },
+    {
+        "claim": "Image and other files must already be copied onto the site's public storage folder.",
+        "evidence": ["src/Actions/ImportVoyagerMediaAction.php"]
+    },
+    {
+        "claim": "Posts need Blog installed and menus need Navigation.",
+        "evidence": [
+            "src/Support/VoyagerDbImportExecutor.php",
+            "src/Actions/ImportVoyagerMenusAction.php",
+            "resources/lang/en/commands.php"
+        ]
+    },
+    {
+        "claim": "Pages and media move as site content, and redirects and translations can come across too.",
+        "evidence": [
+            "src/Console/ImportVoyagerCommand.php",
+            "src/Actions/ImportVoyagerPagesAction.php",
+            "src/Actions/ImportVoyagerMediaAction.php",
+            "src/Actions/ImportVoyagerRedirectsAction.php",
+            "src/Actions/ImportVoyagerTranslationsAction.php"
+        ]
+    },
+    {
+        "claim": "User accounts with their roles, and settings, move in a separate run.",
+        "evidence": [
+            "src/Console/ImportVoyagerCommand.php",
+            "src/Data/VoyagerImportOptions.php"
+        ]
+    },
+    {
+        "claim": "Password hashes are copied unchanged.",
+        "evidence": ["src/Support/VoyagerDbImportExecutor.php"]
+    },
+    {
+        "claim": "Voyager's administrator and other privileged roles are refused unless you map them to a lower role.",
+        "evidence": [
+            "src/Support/VoyagerRoleSafety.php",
+            "src/Console/ImportVoyagerCommand.php"
+        ]
+    },
+    {
+        "claim": "Custom tables, such as products or orders, stay behind unless a developer adds an importer for them.",
+        "evidence": [
+            "src/Contracts/VoyagerTableImportContributor.php",
+            "src/Actions/ImportVoyagerContributorTablesAction.php",
+            "src/Support/VoyagerContributorRegistry.php"
+        ]
+    },
+    {
+        "claim": "Pages and posts arrive as drafts.",
+        "evidence": [
+            "src/Actions/ImportVoyagerPagesAction.php",
+            "src/Actions/ImportVoyagerPostsAction.php"
+        ]
+    },
+    {
+        "claim": "With the publish option, rows that were published in Voyager are published in Capell too.",
+        "evidence": [
+            "src/Actions/ImportVoyagerPagesAction.php",
+            "src/Actions/ImportVoyagerPostsAction.php",
+            "src/Console/ImportVoyagerCommand.php"
+        ]
+    },
+    {
+        "claim": "Each real run is recorded as a session you can roll back.",
+        "evidence": [
+            "src/Console/ImportVoyagerCommand.php",
+            "src/Support/VoyagerDbImportExecutor.php",
+            "src/Support/VoyagerDeclarativeRollbackJournal.php",
+            "resources/lang/en/commands.php",
+            "composer.json",
+            "capell.json"
+        ]
+    },
+    {
+        "claim": "Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand.",
+        "evidence": [
+            "src/Support/VoyagerDbImportExecutor.php",
+            "resources/lang/en/commands.php"
+        ]
+    }
+]

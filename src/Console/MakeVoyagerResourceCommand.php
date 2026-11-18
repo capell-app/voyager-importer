@@ -41,7 +41,20 @@ final class MakeVoyagerResourceCommand extends Command
             return self::FAILURE;
         }
 
+        if (is_string($source) && ! is_array(config('database.connections.' . $source))) {
+            $this->error((string) __('capell-voyager-importer::commands.maker_source_unknown', ['connection' => $source]));
+
+            return self::FAILURE;
+        }
+
         $connection = DB::connection(is_string($source) ? $source : null);
+        $schema = $connection->getSchemaBuilder();
+        if (! $schema->hasTable('data_types') || ! $schema->hasTable('data_rows')) {
+            $this->error((string) __('capell-voyager-importer::commands.maker_source_incomplete', ['connection' => $connection->getName()]));
+
+            return self::FAILURE;
+        }
+
         $type = $connection->table('data_types')->where('name', $name)->first();
         if ($type === null || ! is_string($type->model_name ?? null) || ! preg_match('/^App\\\\Models\\\\[A-Za-z][A-Za-z0-9_]*$/D', $type->model_name)) {
             $this->error((string) __('capell-voyager-importer::commands.maker_model'));

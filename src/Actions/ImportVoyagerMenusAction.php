@@ -41,9 +41,10 @@ final class ImportVoyagerMenusAction
             throw new ImportRefusedException('A target site is required for menus.');
         }
         $site = Site::query()->findOrFail($options->siteId);
-        $blueprint = Blueprint::query()->where('type', 'navigation')->where('default', true)->first();
+        // Navigation itself treats its first blueprint as the default and never flags one, so prefer a flagged default and otherwise use that.
+        $blueprint = Blueprint::query()->where('type', 'navigation')->orderByDesc('default')->orderBy('id')->first();
         if (! $blueprint instanceof Blueprint) {
-            throw new ImportRefusedException('A default navigation blueprint is required.');
+            throw new ImportRefusedException('A navigation blueprint is required.');
         }
         $db = DB::connection($source->connection);
         foreach ($db->table('menus')->where('name', '!=', 'admin')->orderBy('id')->cursor() as $menu) {

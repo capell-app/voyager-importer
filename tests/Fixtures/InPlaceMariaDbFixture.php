@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Tests\Fixtures;
 
+use Capell\MigrationAssistant\Actions\BuildDedicatedImportConfigurationAction;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Actions\InstallMigrationAssistantPermissionsAction;
 use Capell\MigrationAssistant\Data\RollbackExecutionResultData;
@@ -61,6 +62,7 @@ final class InPlaceMariaDbFixture
         if (! is_array($base)) {
             throw new RuntimeException('The owned database connection configuration is unavailable.');
         }
+
         // A resolved Connection config includes its internal name; each new profile must receive its own key.
         unset($base['name']);
         config([
@@ -128,12 +130,14 @@ final class InPlaceMariaDbFixture
             if (is_string($reason) && preg_match('/\A[a-z_]{1,80}\z/D', $reason) === 1) {
                 $diagnostic['reason'] = $reason;
             }
+
             // Production emits this through SafeFailureCause; it contains fixed refusal text or SQLSTATE/errno only.
             $cause = $decoded['cause'] ?? null;
             if (is_string($cause) && strlen($cause) <= 350) {
                 $diagnostic['safe_cause'] = $cause;
             }
         }
+
         Assert::assertSame($expectedExit, $exit, json_encode($diagnostic, JSON_THROW_ON_ERROR));
 
         return $exit;
@@ -160,8 +164,8 @@ final class InPlaceMariaDbFixture
     {
         try {
             return self::protectedDefault(fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
-        } catch (QueryException $exception) {
-            throw new RuntimeException(json_encode(['safe_cause' => SafeFailureCause::describe($exception), 'default_trace' => self::$lastDefaultTrace], JSON_THROW_ON_ERROR));
+        } catch (QueryException $queryException) {
+            throw new RuntimeException(json_encode(['safe_cause' => SafeFailureCause::describe($queryException), 'default_trace' => self::$lastDefaultTrace], JSON_THROW_ON_ERROR), $queryException->getCode(), $queryException);
         }
     }
 
@@ -202,6 +206,64 @@ final class InPlaceMariaDbFixture
         }
     }
 
+    /**
+     * Runs the callback as a dedicated import process would be bootstrapped: the restricted writer is the default, the
+     * inspector, reader and writer are the only database profiles, stores are synchronous and no administrative
+     * credential is in the environment. The parent harness configuration is restored afterwards.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     */
+    public static function dedicatedProcess(Closure $callback): mixed
+    {
+        $environment = self::environment();
+        $connections = config('database.connections');
+        $default = DB::getDefaultConnection();
+        $stores = ['queue.default' => config('queue.default'), 'cache.default' => config('cache.default'), 'session.driver' => config('session.driver')];
+        $variables = [];
+        foreach (['DB_USERNAME', 'DB_PASSWORD'] as $name) {
+            $variables[$name] = getenv($name);
+            putenv($name);
+        }
+
+        if (! is_array($connections) || ! is_array($connections['inplace_admin'] ?? null)) {
+            throw new RuntimeException('Create the fixture before entering the dedicated process.');
+        }
+
+        $inspector = [...$connections['inplace_admin'], 'username' => $environment->inspectorUsername, 'password' => $environment->inspectorPassword];
+        foreach (array_keys(DB::getConnections()) as $name) {
+            DB::purge($name);
+        }
+
+        config([
+            'database.connections' => ['inplace_inspector' => $inspector, 'inplace_reader' => $connections['inplace_reader'], 'inplace_writer' => $connections['inplace_writer']],
+            'database.default' => 'inplace_writer',
+            'queue.default' => 'sync', 'cache.default' => 'array', 'session.driver' => 'array',
+            'voyager-importer.in_place.inspector_connection' => 'inplace_inspector',
+            BuildDedicatedImportConfigurationAction::MARKER => true,
+        ]);
+        // Stands in for the launcher's configuration cache so the import actions can be exercised in this process;
+        // InPlaceMariaDbChildProcessTest proves the real child bootstrap end to end.
+        app()->instance('config_loaded_from_cache', true);
+        DB::setDefaultConnection('inplace_writer');
+        try {
+            return $callback();
+        } finally {
+            foreach (array_keys(DB::getConnections()) as $name) {
+                DB::purge($name);
+            }
+
+            config(['database.connections' => $connections, 'database.default' => $default, 'voyager-importer.in_place.inspector_connection' => null, BuildDedicatedImportConfigurationAction::MARKER => null, ...$stores]);
+            app()->instance('config_loaded_from_cache', false);
+            DB::setDefaultConnection($default);
+            foreach ($variables as $name => $value) {
+                putenv($value === false ? $name : $name . '=' . $value);
+            }
+        }
+    }
+
     public static function key(Model $model): int
     {
         $key = $model->getKey();
@@ -218,6 +280,7 @@ final class InPlaceMariaDbFixture
         if ($statement === false) {
             throw new RuntimeException('The fixture scalar query could not be prepared.');
         }
+
         $value = $statement->fetchColumn();
         if (! is_int($value) && ! is_string($value)) {
             throw new RuntimeException('The fixture scalar query requires a scalar result.');
@@ -258,14 +321,21 @@ final class InPlaceMariaDbFixture
         foreach ($accounts as $account) {
             $admin->statement('REVOKE ALL PRIVILEGES, GRANT OPTION FROM ' . $account);
         }
+
         foreach ($tables as $table) {
             foreach ($accounts as $account) {
                 $admin->statement(sprintf('GRANT SELECT ON `%s`.`%s` TO %s', $database, $table, $account));
             }
+
             if (in_array($table, $writeTables, true)) {
                 $admin->statement(sprintf('GRANT INSERT, UPDATE, DELETE ON `%s`.`%s` TO %s', $database, $table, $accounts['writer']));
             }
         }
+
+        // The dedicated-process metadata inspector reads the server catalogue only: global SELECT, nothing else.
+        $inspector = "'" . $environment->inspectorUsername . "'@'%'";
+        $admin->statement('REVOKE ALL PRIVILEGES, GRANT OPTION FROM ' . $inspector);
+        $admin->statement('GRANT SELECT ON *.* TO ' . $inspector);
         // The reader proves routine, proxy, role and function absence from the server catalogue.
         foreach (['procs_priv', 'proxies_priv', 'roles_mapping', 'func'] as $catalogue) {
             $admin->statement(sprintf('GRANT SELECT ON `mysql`.`%s` TO %s', $catalogue, $accounts['reader']));
@@ -293,6 +363,7 @@ final class InPlaceMariaDbFixture
             if (! is_string($key)) {
                 throw new RuntimeException('Expected named importer JSON object keys.');
             }
+
             $object[$key] = $item;
         }
 
@@ -305,6 +376,7 @@ final class InPlaceMariaDbFixture
         if (isset(self::$tracedConnections[$connection])) {
             return;
         }
+
         self::$tracedConnections[$connection] = true;
         $root = dirname(__DIR__, 4);
         $roots = [$root . '/packages/' => 'packages/', $root . '/tests/' => 'tests/'];
@@ -312,11 +384,13 @@ final class InPlaceMariaDbFixture
         if (is_string($core)) {
             $roots[$core . '/'] = 'vendor/capell-app/core/';
         }
+
         // Deliberately accept no query/bindings parameters. Only projected first-party file:line frames survive.
         $connection->beforeExecuting(static function () use ($roots): void {
             if (! self::$recordDefaultTrace) {
                 return;
             }
+
             $trace = [];
             foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 60) as $frame) {
                 $file = $frame['file'] ?? null;
@@ -324,16 +398,19 @@ final class InPlaceMariaDbFixture
                 if (! is_string($file) || ! is_int($line) || $file === __FILE__) {
                     continue;
                 }
+
                 foreach ($roots as $prefix => $relative) {
                     if (str_starts_with($file, $prefix)) {
                         $trace[] = ['file' => $relative . substr($file, strlen($prefix)), 'line' => $line];
                         break;
                     }
                 }
+
                 if (count($trace) >= 8) {
                     break;
                 }
             }
+
             self::$lastDefaultTrace = $trace;
         });
     }

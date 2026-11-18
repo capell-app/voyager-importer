@@ -6,7 +6,7 @@ Developer reference for `capell-app/voyager-importer`. Start with the [README](.
 
 ## Package Details
 
-Voyager Importer is an **Available**, **No schema impact** Capell package in the **Capell Operations** product group. It ships as `capell-app/voyager-importer` and extends these surfaces: admin, console.
+Voyager Importer is an **Available** Capell package in the **Capell Operations** product group. It ships as `capell-app/voyager-importer` and extends these surfaces: admin, console.
 
 - Status: Available
 - Tier: free
@@ -41,10 +41,13 @@ Voyager Importer is an **Available**, **No schema impact** Capell package in the
 
 - `ApplyVoyagerResourceMetadataAction`
 - `AssignVoyagerUserRolesAction`
+- `AuthoriseVoyagerPlannedRecordsAction`
 - `ConvertVoyagerSettingValueAction`
 - `DeactivateImportedVoyagerUrlAction`
 - `DetectVoyagerNavigationConflictsAction`
 - `DetectVoyagerSchemaAction`
+- `DetectVoyagerUnmappedColumnsAction`
+- `DetectVoyagerUnmappedLocalesAction`
 - `DetectVoyagerUrlConflictsAction`
 - `DiscoverVoyagerMediaAction`
 - `EnsureVoyagerUserEmailSafeAction`
@@ -69,6 +72,7 @@ Voyager Importer is an **Available**, **No schema impact** Capell package in the
 - `ResolveInPlaceVoyagerSettingsTargetAction`
 - `ResolveVoyagerAuthorAction`
 - `ResolveVoyagerLayoutTargetsAction`
+- `ResolveVoyagerPackageSkipsAction`
 - `ResolveVoyagerSettingKeyAction`
 - `ResolveVoyagerTemplateAction`
 - `RewriteImportedVoyagerHtmlAction`

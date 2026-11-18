@@ -6,7 +6,7 @@
     "kind": "package",
     "capellApiVersion": "^1.0",
     "version": "1.0.0",
-    "description": "Inspect Voyager databases and import supported content.",
+    "description": "Inspect a Laravel Voyager database and import its pages, media and more into Capell from the command line, with rollback.",
     "product": {
         "group": "Capell Operations",
         "tier": "free",
@@ -62,18 +62,13 @@
     "commands": {
         "install": null,
         "setup": null,
-        "demo": "voyager-importer:inventory",
+        "demo": null,
         "doctor": null,
         "import": "voyager-importer:import"
     },
     "settings": [],
     "permissions": [],
-    "capabilities": [
-        "voyager-schema-detection",
-        "voyager-inventory",
-        "voyager-preview",
-        "voyager-import"
-    ],
+    "capabilities": [],
     "security": {
         "riskTier": "sensitive",
         "publicSurface": {
@@ -138,29 +133,37 @@
         "privateDocsRequested": true
     },
     "marketplace": {
-        "summary": "Inspect Voyager databases, preview a migration, then import supported content with rollback.",
-        "description": "Inspect Voyager database metadata, plan a migration without loading Voyager, and run guarded imports of supported content that can be rolled back.",
-        "problem": "Our migration team needs to understand a Voyager database before moving its content.",
-        "outcome": "Our team has a Voyager inventory and migration preview to review.",
+        "summary": "Preview and run a Voyager import from the command line, with an inventory report, safe role handling and recorded sessions.",
+        "description": "For developers moving a Voyager site. Run a read-only inventory, preview the import, then execute it against the site you choose. Map locales and roles, skip address conflicts or stop on them, and keep each run as a session that can be rolled back.",
+        "problem": "I don't know what is in our old Voyager database, so I can't tell what a move into Capell would bring across.",
+        "outcome": "Content moves from Voyager into Capell as a previewed, recorded import.",
         "faq": [
             {
-                "question": "What can operators review before migration?",
-                "answer": "Operators can review a database inventory and preview migration counts."
+                "question": "What do I need before running the import?",
+                "answer": "A restored copy of the old Voyager database, and your images and other files already copied onto the site's public storage. A developer runs the import from the command line, because there is no admin screen for it."
             },
             {
-                "question": "Does inspection load Voyager classes?",
-                "answer": "The importer inspects the Voyager database without loading Voyager classes."
+                "question": "Will it bring my users across?",
+                "answer": "Yes, in a separate run that also moves roles and settings. Password hashes are copied unchanged. Privileged Voyager roles such as administrator are refused until you map them to a lower role."
             },
             {
-                "question": "How can host-specific mappings be described?",
-                "answer": "A typed contributor contract provides a place to describe host-specific mappings."
+                "question": "Can I undo an import?",
+                "answer": "Yes, for a real run. A developer rolls its session back from the command line, as a user holding the rollback permission, which super admins lack by default. Records edited since the import are skipped, and the report lists permission and settings changes to undo by hand."
+            },
+            {
+                "question": "Does it import custom tables such as products?",
+                "answer": "No. Tables like products or orders stay behind unless a developer writes an importer for them. Before anything is written, the report lists the custom tables it found."
+            },
+            {
+                "question": "Will imported pages go live straight away?",
+                "answer": "No. Pages and posts arrive as drafts. With the publish option, anything that was published in Voyager is published in Capell too."
             }
         ],
         "screenshots": [
             {
                 "path": "docs/assets/marketplace/extension-card.jpg",
-                "alt": "Voyager Importer extension preview image",
-                "caption": "Voyager Importer extension preview for Marketplace cards."
+                "alt": "Marketplace card for Voyager Importer with two simple screen outlines and the steps Install, Use and Evolve",
+                "caption": "The importer runs from the command line, so there is no admin screen to show."
             }
         ],
         "categories": ["admin", "console", "operations"]

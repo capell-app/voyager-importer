@@ -25,6 +25,9 @@ use Throwable;
 
 final class ImportVoyagerPagesAction
 {
+    /** Source columns the importer writes itself; any other non-empty column needs a contributor mapping or --skip-unmapped. */
+    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'meta_description', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
+
     public function handle(ImportSession $session, DatabaseSourceManifest $source, VoyagerImportOptions $options): VoyagerPageImportResult
     {
         $counts = new VoyagerImportCounts;
@@ -103,7 +106,7 @@ final class ImportVoyagerPagesAction
                 }
                 $customSources = $columnMapper->sourceColumns('pages');
                 foreach ($row as $field => $fieldValue) {
-                    if (! in_array($field, ['id', 'title', 'body', 'status', 'slug', 'meta_description', 'author_id', 'deleted_at', 'created_at', 'updated_at'], true) && ! in_array($field, $customSources, true) && ! ($field === 'template' && $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
+                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ! ($field === 'template' && $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
                         if (! $options->skipUnmapped) {
                             throw new ImportRefusedException('Source page column "' . $field . '" has content that cannot yet be imported; use --skip-unmapped to report it instead.');
                         }

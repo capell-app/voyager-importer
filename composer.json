@@ -1,6 +1,6 @@
 {
     "name": "capell-app/voyager-importer",
-    "description": "Inspect and import supported Voyager database content",
+    "description": "Inspect and import Laravel Voyager content into Capell from the command line, with preview and rollback.",
     "type": "library",
     "license": "MIT",
     "require": {

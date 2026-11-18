@@ -22,6 +22,11 @@ final class InventoryVoyagerCommand extends Command
     public function handle(InventoryVoyagerAction $action): int
     {
         $connection = $this->option('connection');
+        if (! is_string($connection) || $connection === '') {
+            // Written to stderr so --json output stays parseable.
+            $this->getOutput()->getErrorStyle()->warning((string) __('capell-voyager-importer::commands.inventory_default_connection'));
+        }
+
         $inventory = $action->handle(DB::connection(is_string($connection) && $connection !== '' ? $connection : null));
         if ($this->option('json')) {
             $this->line(json_encode($inventory, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));

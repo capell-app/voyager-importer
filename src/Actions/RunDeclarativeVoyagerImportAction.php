@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Actions;
 
+use Capell\Core\Facades\CapellCore;
+use Capell\HtmlCache\Models\StaleCachedUrl;
 use Capell\MigrationAssistant\Actions\AssertDedicatedImportProcessAction;
+use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
 use Capell\MigrationAssistant\Actions\InspectDatabaseImportWritePlanAction;
 use Capell\MigrationAssistant\Actions\RegisterDatabaseSourceLabelAction;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
@@ -14,9 +17,11 @@ use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
 use Capell\VoyagerImporter\Contracts\VoyagerDeclarativeImportContributor;
+use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
 use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Spatie\Permission\PermissionRegistrar;
 use Throwable;
 
 final class RunDeclarativeVoyagerImportAction
@@ -35,6 +40,11 @@ final class RunDeclarativeVoyagerImportAction
             throw new ImportRefusedException('A declarative import requires explicit restricted profiles, sources and targets.');
         }
 
+        if (CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
+            // Marking the imported sites' cached URLs stale after commit is a planned write like any other.
+            $targetClasses = array_values(array_unique([...$targetClasses, StaleCachedUrl::class]));
+        }
+
         app()->singletonIf(AssertDedicatedImportProcessAction::class);
         resolve(AssertDedicatedImportProcessAction::class)->handle($inspector, $reader, $writer);
         DatabaseImportWriteGuard::fresh($reader, $writer, dedicatedProcess: true);
@@ -44,6 +54,7 @@ final class RunDeclarativeVoyagerImportAction
         $source = DatabaseSourceManifest::preview($reader, $sourceTables, $label, $plan);
         $sourceDigest = $this->sourceDigest($reader, $sourceTables);
         $records = $contributor->records($reader, $siteId);
+        resolve(AuthoriseVoyagerPlannedRecordsAction::class)->handle($records, $siteId, $actorId);
         $recordDigest = hash('sha256', json_encode($records, JSON_THROW_ON_ERROR));
         $expectedDigest = hash('sha256', $plan->digest() . ':' . $recordDigest . ':' . $sourceDigest);
         $planned = [];
@@ -63,36 +74,71 @@ final class RunDeclarativeVoyagerImportAction
         $recovered = VoyagerMediaWriteJournal::recoverInterrupted();
         $journal = VoyagerMediaWriteJournal::durable();
         app()->instance(VoyagerMediaWriteJournal::class, $journal);
+        $sessions = [];
         try {
-            $result = $plan->within(function () use ($records, $source, $sourceTables, $sourceDigest, $reader, $label, $actorId, $plan): array {
+            $result = $plan->within(function () use ($records, $source, $sourceTables, $sourceDigest, $reader, $label, $actorId, $plan, &$sessions): array {
                 $locked = $records;
                 if (! hash_equals($sourceDigest, $this->sourceDigest($reader, $sourceTables))) {
                     throw new ImportRefusedException('Source content changed before the import transaction acquired its locks.');
                 }
 
                 resolve(RegisterDatabaseSourceLabelAction::class)->handle($label, $reader, false, false, $plan->writerConnection);
-                $sessions = [];
                 foreach ($locked as $record) {
                     $scope = $record->siteId === null ? 'global' : 'site:' . $record->siteId;
                     $sessions[$scope] ??= ImportSession::query()->create(['source_environment' => 'voyager-db', 'kind' => ImportSessionKind::SiteImport, 'status' => ImportSessionStatus::Running, 'user_id' => $actorId, 'target_type' => $record->siteId === null ? null : 'site', 'target_id' => $record->siteId, 'manifest' => $source->toArray(), 'resolution_map' => ['declarative' => true]]);
                 }
 
-                $counts = resolve(WriteVoyagerPlannedRecordsAction::class)->handle($source, $locked, $sessions);
-                foreach ($sessions as $session) {
-                    $session->forceFill(['status' => ImportSessionStatus::Completed, 'result_summary' => ['entities' => $counts]])->save();
+                $rollback = new VoyagerDeclarativeRollbackJournal;
+                $counts = resolve(WriteVoyagerPlannedRecordsAction::class)->handle($source, $locked, $sessions, $rollback);
+                $reports = [];
+                foreach ($sessions as $scope => $session) {
+                    $session->forceFill(['status' => ImportSessionStatus::Completed, 'executed_at' => now(), 'result_summary' => ['entities' => $counts, 'changed_records' => count($rollback->changes($scope)) + count($rollback->manual($scope))]])->save();
+                    $reports[$scope] = $this->rollbackReport($session, $rollback, $scope);
                 }
 
-                return ['entities' => $counts, 'sessions' => array_map(static fn (ImportSession $session): string => $session->uuid, $sessions)];
+                return [
+                    'entities' => $counts,
+                    'sessions' => array_map(static fn (ImportSession $session): string => $session->uuid, $sessions),
+                    'rollback_reports' => array_filter($reports, static fn (?string $uuid): bool => $uuid !== null),
+                    'permissions_changed' => $rollback->permissionsChanged(),
+                ];
             });
             $journal->commitAfter(DB::connection($writer));
-
-            return [...$result, 'recovered_media_files' => $recovered['removed']];
         } catch (Throwable $throwable) {
             $journal->rollback();
             throw $throwable;
         } finally {
             app()->forgetInstance(VoyagerMediaWriteJournal::class);
         }
+
+        // Only after the commit, and outside the media rollback path: a cache failure must never undo committed work.
+        $warnings = [];
+        if ($result['permissions_changed'] === true) {
+            resolve(PermissionRegistrar::class)->forgetCachedPermissions();
+            $warnings[] = (string) __('capell-voyager-importer::commands.permission_cache_reset');
+        }
+        foreach ($sessions as $session) {
+            resolve(InvalidateImportedVoyagerCachesAction::class)->handle($session);
+        }
+
+        return [...$result, 'warnings' => $warnings, 'recovered_media_files' => $recovered['removed']];
+    }
+
+    /** Writes the session's rollback report; changes the executor cannot restore are listed as manual instructions. */
+    private function rollbackReport(ImportSession $session, VoyagerDeclarativeRollbackJournal $rollback, string $scope): ?string
+    {
+        $changes = $rollback->changes($scope);
+        $manual = $rollback->manual($scope);
+        if ($changes === [] && $manual === []) {
+            return null;
+        }
+
+        $report = CreateDatabaseRollbackReportAction::run($session, $changes);
+        if ($manual !== []) {
+            $report->forceFill(['manual_instructions' => $report->manual_instructions . "\n" . __('capell-voyager-importer::commands.rollback_manual_heading') . "\n" . implode("\n", $manual)])->save();
+        }
+
+        return $report->uuid;
     }
 
     /** @param list<string> $tables */

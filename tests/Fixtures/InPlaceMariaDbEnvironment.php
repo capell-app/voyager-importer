@@ -21,6 +21,8 @@ final readonly class InPlaceMariaDbEnvironment
 
     public const string DEFAULT_WRITER = 'voyager_inplace_writer';
 
+    public const string DEFAULT_INSPECTOR = 'voyager_inplace_inspector';
+
     private const array LOCAL_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 
     public function __construct(
@@ -34,6 +36,8 @@ final readonly class InPlaceMariaDbEnvironment
         public string $readerPassword,
         public string $writerUsername,
         public string $writerPassword,
+        public string $inspectorUsername,
+        public string $inspectorPassword,
     ) {}
 
     /** Null when the MariaDB credentials are absent, so the suite can skip. */
@@ -45,6 +49,10 @@ final readonly class InPlaceMariaDbEnvironment
         if ($adminPassword === null || $readerPassword === null || $writerPassword === null) {
             return null;
         }
+
+        // A partial environment fails loudly rather than skipping the dedicated-process cases.
+        $inspectorPassword = self::value('INSPECTOR_PASSWORD')
+            ?? throw new RuntimeException('CAPELL_TEST_INPLACE_MARIADB_INSPECTOR_PASSWORD is required; re-provision with scripts/voyager-inplace-mariadb.sh.');
 
         $host = self::value('HOST') ?? '127.0.0.1';
         if (! in_array(strtolower($host), self::LOCAL_HOSTS, true)) {
@@ -67,12 +75,14 @@ final readonly class InPlaceMariaDbEnvironment
             readerPassword: $readerPassword,
             writerUsername: self::value('WRITER_USERNAME') ?? self::DEFAULT_WRITER,
             writerPassword: $writerPassword,
+            inspectorUsername: self::value('INSPECTOR_USERNAME') ?? self::DEFAULT_INSPECTOR,
+            inspectorPassword: $inspectorPassword,
         );
     }
 
     public static function skipReason(): string
     {
-        return 'The in-place MariaDB suite needs a disposable MariaDB 10.11. Run `composer test:voyager-importer:mariadb`, or provision with scripts/voyager-inplace-mariadb.sh and export CAPELL_TEST_INPLACE_MARIADB_{ADMIN,READER,WRITER}_PASSWORD.';
+        return 'The in-place MariaDB suite needs a disposable MariaDB 10.11. Run `composer test:voyager-importer:mariadb`, or provision with scripts/voyager-inplace-mariadb.sh and export CAPELL_TEST_INPLACE_MARIADB_{ADMIN,READER,WRITER,INSPECTOR}_PASSWORD.';
     }
 
     public function account(string $username): string

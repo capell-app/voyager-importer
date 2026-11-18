@@ -9,6 +9,7 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
 use Capell\MigrationAssistant\Contracts\DatabaseImportSessionExecutor;
+use Capell\MigrationAssistant\Data\DatabaseImportWritePlan;
 use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
@@ -33,6 +34,7 @@ use Capell\VoyagerImporter\Actions\RefuseLegacyVoyagerSourceKeysAction;
 use Capell\VoyagerImporter\Actions\ResolveImportedVoyagerUsersAction;
 use Capell\VoyagerImporter\Actions\ResolveInPlaceVoyagerSettingsTargetAction;
 use Capell\VoyagerImporter\Actions\ResolveVoyagerLayoutTargetsAction;
+use Capell\VoyagerImporter\Actions\ResolveVoyagerPackageSkipsAction;
 use Capell\VoyagerImporter\Actions\ResolveVoyagerSettingKeyAction;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
@@ -64,11 +66,12 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
     #[Override]
     protected function executeDatabase(ImportSession $session, DatabaseSourceManifest $source): void
     {
-        if ($source->writePlan !== null && $source->writePlan->executionMode !== 'dedicated-process') {
+        if ($source->writePlan instanceof DatabaseImportWritePlan && $source->writePlan->executionMode !== 'dedicated-process') {
             resolve(ExecuteInPlaceVoyagerSettingsAction::class)->handle($session, $source);
 
             return;
         }
+
         $options = VoyagerImportOptions::fromArray($session->resolution_map);
         $only = $options->only;
         resolve(RefuseLegacyVoyagerSourceKeysAction::class)->handle($session);
@@ -104,6 +107,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
             if (! method_exists($connection, 'afterRollBack')) {
                 throw new ImportRefusedException('Media imports require rollback callbacks for an existing transaction.');
             }
+
             $connection->afterRollBack(static function () use ($journal): void {
                 try {
                     $journal->rollback();
@@ -112,6 +116,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 }
             });
         }
+
         try {
             DB::transaction(function () use ($session, $source, $only, $options, $journal): void {
                 $entities = [];
@@ -138,6 +143,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                         if (! is_string($userClass) || ! is_subclass_of($userClass, Model::class)) {
                             throw new ImportRefusedException('User model is unavailable.');
                         }
+
                         $userModel = new $userClass;
                         $userSchema = $userModel->getConnection()->getSchemaBuilder();
                         $hasVerifiedDate = $userSchema->hasColumn($userModel->getTable(), 'email_verified_at');
@@ -150,10 +156,12 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 if ((! is_string($id) && ! is_int($id)) || ! ctype_digit((string) $id)) {
                                     throw new ImportRefusedException('A source user has an invalid identity.');
                                 }
+
                                 $email = $row['email'] ?? null;
                                 if (! is_string($email) || $email === '') {
                                     throw new ImportRefusedException('A source user is missing an email address.');
                                 }
+
                                 $missingDefaultAvatar = ($row['avatar'] ?? null) === 'users/default.png' && ! Storage::disk('public')->exists('users/default.png');
                                 if (! $hasAvatar || $missingDefaultAvatar) {
                                     if (isset($row['avatar']) && $row['avatar'] !== '') {
@@ -161,11 +169,13 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                         $unmappedFields[] = 'users:' . $id . ':avatar';
                                     }
                                 }
+
                                 foreach (['settings', 'role', ...(! in_array('roles', $only, true) ? ['role_id'] : []), ...(! $hasVerifiedDate ? ['email_verified_at'] : [])] as $field) {
                                     if (isset($row[$field]) && $row[$field] !== '') {
                                         $unmappedFields[] = 'users:' . $id . ':' . $field;
                                     }
                                 }
+
                                 try {
                                     $result = resolve(SourceKeyImporter::class)->import(
                                         $session,
@@ -180,6 +190,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                             if (isset($values['password']) && is_string($values['password'])) {
                                                 $target->setRawAttributes([...$target->getAttributes(), 'password' => $values['password']]);
                                             }
+
                                             $target::withoutEvents(static fn () => $target->save());
                                             $emailIndex->add($email, $target->getKey());
 
@@ -199,11 +210,13 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                     if (! $isUnique || ! $this->violatesEmailUniqueness($exception)) {
                                         throw $exception;
                                     }
+
                                     $counts->record('conflict');
                                     $unmappedFields[] = 'users:' . $id . ':email conflict';
 
                                     continue;
                                 }
+
                                 $counts->record($result->outcome);
                                 $target = $userClass::query()->withoutGlobalScopes()->findOrFail($result->targetId);
                                 if ($result->outcome !== 'conflict') {
@@ -211,6 +224,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                     $userRoleIds[(string) $id] = $row['role_id'] ?? null;
                                     $existingUsers[(string) $id] = $result->outcome !== 'created';
                                 }
+
                                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                                     $changes[] = new DatabaseRollbackChange($target, $result->beforeImage, $result);
                                     $quietUsersSaved = true;
@@ -220,8 +234,10 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                             }
                         }
                     }
+
                     $entities['users'] = $counts->toArray();
                 }
+
                 $roles = [];
                 if (in_array('roles', $only, true) && in_array('roles', $source->tables, true)) {
                     $counts = new VoyagerImportCounts;
@@ -235,9 +251,11 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 if (($row['permission_group_id'] ?? null) !== null) {
                                     throw new ImportRefusedException('Grouped Voyager permissions cannot yet be imported safely.');
                                 }
+
                                 if (! isset($row['id'], $row['key']) || (! is_int($row['id']) && ! is_string($row['id'])) || ! is_string($row['key'])) {
                                     throw new ImportRefusedException('A source permission has an invalid identity.');
                                 }
+
                                 if (isset($permissionsByKey[$row['key']])) {
                                     // Voyager has no unique constraint on permissions.key: the lowest id wins and later ids share its target.
                                     $permissions[(string) $row['id']] = $permissionsByKey[$row['key']];
@@ -246,6 +264,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
 
                                     continue;
                                 }
+
                                 $result = resolve(SourceKeyImporter::class)->import(
                                     $session,
                                     'permission',
@@ -256,6 +275,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                         if (! $target->exists && Permission::query()->where('name', $values['key'])->where('guard_name', 'web')->exists()) {
                                             throw new ImportRefusedException('A destination permission already exists.');
                                         }
+
                                         $target->forceFill(['name' => $values['key'], 'guard_name' => 'web'])->save();
 
                                         return $target;
@@ -273,12 +293,14 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                             }
                         }
                     }
+
                     foreach ($sourceDb->table('roles')->orderBy('id')->cursor() as $role) {
                         $row = (array) $role;
                         try {
                             if (! isset($row['id'], $row['name']) || (! is_int($row['id']) && ! is_string($row['id'])) || ! is_string($row['name'])) {
                                 throw new ImportRefusedException('A source role has an invalid identity.');
                             }
+
                             $targetName = resolve(VoyagerRoleSafety::class)->target($row['name'], $options->roleMap);
                             $row['target_name'] = $targetName;
                             $result = resolve(SourceKeyImporter::class)->import(
@@ -291,6 +313,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                     if (! $target->exists && Role::query()->where('name', $values['target_name'])->where('guard_name', 'web')->exists()) {
                                         throw new ImportRefusedException('A destination role already exists.');
                                     }
+
                                     $target->forceFill(['name' => $values['target_name'], 'guard_name' => 'web'])->save();
 
                                     return $target;
@@ -302,6 +325,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 $roles[(string) $row['id']] = $target;
                                 $existingRoles[(string) $row['id']] = $result->outcome !== 'created';
                             }
+
                             if (in_array($result->outcome, ['created', 'updated'], true)) {
                                 $changes[] = new DatabaseRollbackChange($target, $result->beforeImage, $result);
                             }
@@ -309,6 +333,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                             throw VoyagerSourceRowException::wrap('roles', $row['id'] ?? null, $exception);
                         }
                     }
+
                     if (in_array('permission_role', $source->tables, true)) {
                         foreach ($sourceDb->table('permission_role')->cursor() as $assignment) {
                             try {
@@ -317,6 +342,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 if ((! is_string($roleId) && ! is_int($roleId)) || (! is_string($permissionId) && ! is_int($permissionId))) {
                                     throw new ImportRefusedException('A source permission assignment has invalid identities.');
                                 }
+
                                 $role = $roles[(string) $roleId] ?? null;
                                 $permission = $permissions[(string) $permissionId] ?? null;
                                 if ($role !== null && $permission !== null) {
@@ -332,18 +358,21 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                             }
                         }
                     }
+
                     if (! in_array('users', $only, true) && in_array('users', $source->tables, true)) {
                         // Roles without users: assign to the users an earlier session already imported from this source.
                         $userClass = config('auth.providers.users.model');
                         if (! is_string($userClass) || ! is_subclass_of($userClass, Model::class)) {
                             throw new ImportRefusedException('User model is unavailable.');
                         }
+
                         $resolved = resolve(ResolveImportedVoyagerUsersAction::class)->handle($session, $source, $sourceDb, $userClass);
                         $users = $resolved['users'];
                         $userRoleIds = $resolved['role_ids'];
                         $existingUsers = array_fill_keys(array_keys($users), true);
                         array_push($unmappedFields, ...$resolved['unresolved']);
                     }
+
                     $assigned = resolve(AssignVoyagerUserRolesAction::class)->handle($users, $roles, $userRoleIds, $existingUsers);
                     // Role assignments are journalled in the rollback report, so they are no longer manual work.
                     array_push($unmappedFields, ...$assigned['unmapped']);
@@ -357,6 +386,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 if ((! is_string($userId) && ! is_int($userId)) || (! is_string($roleId) && ! is_int($roleId))) {
                                     throw new ImportRefusedException('A source role assignment has invalid identities.');
                                 }
+
                                 if (isset($users[(string) $userId], $roles[(string) $roleId])) {
                                     $pairRoleIds[(string) $userId][] = $roleId;
                                 }
@@ -364,14 +394,17 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                 throw VoyagerSourceRowException::wrap('user_roles', $assignment->user_id ?? null, $exception);
                             }
                         }
+
                         $pairs = resolve(AssignVoyagerUserRolesAction::class)->handle(array_intersect_key($users, $pairRoleIds), $roles, $pairRoleIds, $existingUsers, 'user_roles');
                         array_push($rolePairs, ...$pairs['pairs']);
                     }
+
                     $entities['roles'] = $counts->toArray();
                     if (in_array('permissions', $source->tables, true)) {
                         $entities['permissions'] = $permissionCounts->toArray();
                     }
                 }
+
                 $counts = new VoyagerImportCounts;
                 if (in_array('settings', $only, true) && in_array('settings', $source->tables, true)) {
                     $settingsClass = $source->writePlan?->executionMode === 'dedicated-process' ? resolve(ResolveInPlaceVoyagerSettingsTargetAction::class)->handle($source->writePlan->writerConnection) : SettingsProperty::class;
@@ -382,15 +415,18 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                             if (! is_string($key) || ! str_contains($key, '.') || (! is_string($id) && ! is_int($id))) {
                                 throw new ImportRefusedException('A source setting has an invalid identity.');
                             }
+
                             [$group, $name] = resolve(ResolveVoyagerSettingKeyAction::class)->handle($key);
                             $value = $setting->value ?? null;
                             $type = $setting->type ?? 'text';
                             if (! is_string($type)) {
                                 throw new ImportRefusedException('A source setting has an invalid type.');
                             }
+
                             if (in_array($type, ['image', 'file'], true) && $value !== null && $value !== '') {
                                 $unmappedFields[] = 'settings:' . $id . ':value';
                             }
+
                             $convertedValue = resolve(ConvertVoyagerSettingValueAction::class)->handle($type, $value);
                             $row = ['group' => $group, 'name' => $name, 'value' => $convertedValue, 'type' => $type];
                             $result = resolve(SourceKeyImporter::class)->import(
@@ -403,6 +439,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                     if (! $target->exists && $target->newQuery()->where('group', $values['group'])->where('name', $values['name'])->exists()) {
                                         throw new ImportRefusedException('A destination setting already exists.');
                                     }
+
                                     $target->forceFill([
                                         'group' => $values['group'],
                                         'name' => $values['name'],
@@ -423,21 +460,26 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                         }
                     }
                 }
+
                 if (in_array('settings', $only, true)) {
                     $entities['settings'] = $counts->toArray();
                 }
+
                 if (in_array('media', $only, true)) {
                     $media = resolve(ImportVoyagerMediaAction::class)->handle($session, $source, $options, $journal);
                     $entities['media'] = $media->counts;
                     array_push($changes, ...$media->changes);
                     array_push($unmappedFields, ...$media->skippedFields);
                 }
+
                 if (in_array('pages', $only, true)) {
                     $pages = resolve(ImportVoyagerPagesAction::class)->handle($session, $source, $options);
                     $entities['pages'] = $pages->counts;
                     array_push($unmappedFields, ...$pages->skippedFields);
                     array_push($changes, ...$pages->changes);
                 }
+
+                $packageSkips = [];
                 if (in_array('posts', $only, true)) {
                     if (CapellCore::isPackageEnabled('capell-app/blog')) {
                         $posts = resolve(ImportVoyagerPostsAction::class)->handle($session, $source, $options);
@@ -449,19 +491,26 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                         if (in_array('posts', $source->tables, true)) {
                             $postCounts['skipped'] = $sourceDb->table('posts')->count();
                         }
+
                         $entities['posts'] = $postCounts;
+                        if ($postCounts['skipped'] > 0) {
+                            $packageSkips['posts'] = ResolveVoyagerPackageSkipsAction::PACKAGES['posts'];
+                        }
                     }
                 }
+
                 if (in_array('translations', $only, true)) {
                     $translations = resolve(ImportVoyagerTranslationsAction::class)->handle($session, $source, $options);
                     $entities['translations'] = $translations->counts;
                     array_push($changes, ...$translations->changes);
                     array_push($unmappedFields, ...$translations->skippedFields);
                 }
+
                 if (in_array('menus', $only, true)) {
                     if (in_array('menus', $source->tables, true)) {
                         $adminMenusExcluded = $sourceDb->table('menus')->where('name', 'admin')->count();
                     }
+
                     if (CapellCore::isPackageEnabled('capell-app/navigation')) {
                         $menus = resolve(ImportVoyagerMenusAction::class)->handle($session, $source, $options);
                         $entities['menus'] = $menus->counts;
@@ -472,27 +521,35 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                         if (in_array('menus', $source->tables, true)) {
                             $menuCounts['skipped'] = $sourceDb->table('menus')->where('name', '!=', 'admin')->count();
                         }
+
                         $entities['menus'] = $menuCounts;
+                        if ($menuCounts['skipped'] > 0) {
+                            $packageSkips['menus'] = ResolveVoyagerPackageSkipsAction::PACKAGES['menus'];
+                        }
                     }
                 }
+
                 if (in_array('redirects', $only, true)) {
                     $redirects = resolve(ImportVoyagerRedirectsAction::class)->handle($session, $source, $options);
                     $entities['redirects'] = $redirects->counts;
                     array_push($changes, ...$redirects->changes);
                 }
+
                 if (in_array('tables', $only, true)) {
                     $tables = resolve(ImportVoyagerContributorTablesAction::class)->handle($session, $source, $options);
                     $entities['tables'] = $tables->counts;
                     array_push($changes, ...$tables->changes);
                     array_push($unmappedFields, ...$tables->skippedFields);
                 }
+
                 if ($changes !== [] || $manualAssignments !== [] || $rolePairs !== []) {
                     $report = CreateDatabaseRollbackReportAction::run($session, $changes, $rolePairs);
                     if ($manualAssignments !== []) {
                         $report->forceFill(['manual_instructions' => $report->manual_instructions . "\nNot automatically restorable:\n" . implode("\n", $manualAssignments)])->save();
                     }
                 }
-                $warnings = [];
+
+                $warnings = resolve(ResolveVoyagerPackageSkipsAction::class)->warnings($packageSkips);
                 $quietTranslationsSaved = false;
                 foreach ($changes as $change) {
                     if ($change->model instanceof Translation) {
@@ -501,20 +558,23 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                         break;
                     }
                 }
+
                 if ($quietUsersSaved || $quietTranslationsSaved) {
                     $warnings[] = (string) __('capell-voyager-importer::commands.quiet_activity_log');
                 }
+
                 $session->forceFill(['status' => ImportSessionStatus::Completed, 'executed_at' => now(), 'result_summary' => ['entities' => $entities, 'changed_records' => count($changes), 'admin_menus_excluded' => $adminMenusExcluded, 'unmapped_fields' => $unmappedFields, 'warnings' => $warnings, ...($sharedReferences === null ? [] : ['shared_user_references' => ['linked' => $sharedReferences->linked, 'skipped' => $sharedReferences->skipped]])]])->save();
             });
             $journal->commitAfter($connection);
             resolve(InvalidateImportedVoyagerCachesAction::class)->handle($session);
-        } catch (Throwable $exception) {
+        } catch (Throwable $throwable) {
             try {
                 $journal->rollback();
             } catch (Throwable) {
                 logger()->error('Voyager media cleanup failed after import failure.', ['failed_files' => $journal->pendingCount()]);
             }
-            throw $exception;
+
+            throw $throwable;
         }
     }
 

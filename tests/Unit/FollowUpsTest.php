@@ -24,7 +24,10 @@ use Capell\VoyagerImporter\Actions\AssignVoyagerUserRolesAction;
 use Capell\VoyagerImporter\Actions\ResolveVoyagerAuthorAction;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
+use Capell\VoyagerImporter\Tests\Support\NavigationMigrations;
 use Composer\Semver\Semver;
+use Illuminate\Database\Eloquent\Factories\Factory;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -91,9 +94,7 @@ function followUpNavigation(): void
 {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
-    foreach (['2026_05_10_190860_01_create_navigations_table.php', '2026_06_04_000001_create_navigation_page_references_table.php'] as $migration) {
-        (require dirname(__DIR__, 3) . '/navigation/database/migrations/' . $migration)->up();
-    }
+    NavigationMigrations::run();
     Blueprint::factory()->navigation()->default()->create();
 }
 
@@ -200,6 +201,32 @@ it('purges what a rollback created so the same menu can be imported again', func
         ->and(Navigation::query()->where('key', 'main')->where('site_id', $site->id)->count())->toBe(1);
 });
 
+it('imports menus with the navigation blueprint a Navigation install creates, which carries no default flag', function (): void {
+    followUpNavigation();
+    Blueprint::query()->where('type', 'navigation')->update(['default' => false]);
+    $installed = Blueprint::query()->where('type', 'navigation')->sole();
+    Blueprint::factory()->navigation()->create(['key' => 'secondary']);
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('menus')->insert(['id' => 2, 'name' => 'main']);
+    $site = Site::factory()->create();
+
+    expect(Artisan::call('voyager-importer:import', followUpImport(['--only' => 'menus', '--site-id' => (string) $site->id])))->toBe(0)
+        ->and(Navigation::query()->where('key', 'main')->where('site_id', $site->id)->value('blueprint_id'))->toBe($installed->id);
+});
+
+it('prefers a navigation blueprint flagged as default', function (): void {
+    followUpNavigation();
+    $flagged = Blueprint::query()->where('type', 'navigation')->sole();
+    Blueprint::query()->whereKey($flagged->id)->update(['default' => false]);
+    $default = Blueprint::factory()->navigation()->default()->create(['key' => 'flagged']);
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('menus')->insert(['id' => 2, 'name' => 'main']);
+    $site = Site::factory()->create();
+
+    expect(Artisan::call('voyager-importer:import', followUpImport(['--only' => 'menus', '--site-id' => (string) $site->id])))->toBe(0)
+        ->and(Navigation::query()->where('key', 'main')->where('site_id', $site->id)->value('blueprint_id'))->toBe($default->id);
+});
+
 it('does not refuse a translations-only rerun over the slug of a soft-deleted source page', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->statement('ALTER TABLE pages ADD COLUMN slug TEXT');
@@ -243,7 +270,7 @@ it('asks the schema once per table whether it has an author column', function ()
     });
     $session = new ImportSession;
     $action = new ResolveVoyagerAuthorAction;
-    $manifest = (new ReflectionClass(DatabaseSourceManifest::class))->newInstanceWithoutConstructor();
+    $manifest = new ReflectionClass(DatabaseSourceManifest::class)->newInstanceWithoutConstructor();
 
     $first = $action->handle('pages', 1, 7, new Page, $session, $manifest);
     $afterFirst = $queries;
@@ -259,6 +286,7 @@ it('marks the target site cached URLs stale once an import has committed', funct
     foreach (['2026_05_10_190854_01_create_cached_model_urls_table.php', '2026_05_14_000001_create_stale_cached_urls_table.php', '2026_06_07_000001_add_telemetry_to_cached_model_urls_table.php'] as $migration) {
         (require dirname(__DIR__, 3) . '/html-cache/database/migrations/' . $migration)->up();
     }
+
     $source = VoyagerFixture::load('1.8.0');
     $source->statement('ALTER TABLE pages ADD COLUMN slug TEXT');
     $source->table('pages')->insert(['id' => 1, 'title' => 'Cached', 'slug' => 'cached', 'status' => 'ACTIVE', 'body' => 'x']);
@@ -288,6 +316,35 @@ it('marks the target site cached URLs stale once an import has committed', funct
         ->and(DB::table('stale_cached_urls')->where('site_id', $other->id)->count())->toBe(0);
 });
 
+it('marks every cached site stale once a global settings import has committed', function (): void {
+    CapellCore::registerPackage('capell-app/html-cache');
+    CapellCore::getPackage('capell-app/html-cache')->installed = true;
+    foreach (['2026_05_10_190854_01_create_cached_model_urls_table.php', '2026_05_14_000001_create_stale_cached_urls_table.php', '2026_06_07_000001_add_telemetry_to_cached_model_urls_table.php'] as $migration) {
+        (require dirname(__DIR__, 3) . '/html-cache/database/migrations/' . $migration)->up();
+    }
+
+    VoyagerFixture::load('1.8.0');
+    $site = followUpSite();
+    $other = Site::factory()->create();
+    $cached = Page::factory()->create(['site_id' => $site->id]);
+    foreach ([$site, $other] as $owner) {
+        DB::table('cached_model_urls')->insert(['url' => '/cached-' . $owner->id, 'url_hash' => hash('sha256', '/cached-' . $owner->id), 'path' => '/cached-' . $owner->id, 'site_id' => $owner->id, 'cacheable_type' => $cached->getMorphClass(), 'cacheable_id' => $cached->id, 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    // A URL cached without a site still renders global settings.
+    DB::table('cached_model_urls')->insert(['url' => '/cached-global', 'url_hash' => hash('sha256', '/cached-global'), 'path' => '/cached-global', 'site_id' => null, 'cacheable_type' => $cached->getMorphClass(), 'cacheable_id' => $cached->id, 'created_at' => now(), 'updated_at' => now()]);
+
+    expect(Artisan::call('voyager-importer:import', followUpImport(['--only' => 'settings'])))->toBe(0);
+
+    expect(DB::table('stale_cached_urls')->whereNull('site_id')->where('url', '/cached-global')->where('reason', 'voyager_import')->count())->toBe(1)
+        ->and(DB::table('stale_cached_urls')->where('site_id', $site->id)->where('reason', 'voyager_import')->count())->toBe(1)
+        ->and(DB::table('stale_cached_urls')->where('site_id', $other->id)->where('reason', 'voyager_import')->count())->toBe(1);
+
+    DB::table('stale_cached_urls')->delete();
+    expect(Artisan::call('voyager-importer:import', followUpImport(['--only' => 'settings'])))->toBe(0)
+        ->and(DB::table('stale_cached_urls')->count())->toBe(0);
+});
+
 it('shows translated slugs in conflict reports because slugs are public routes, not customer data', function (): void {
     [$site] = followUpTranslated();
 
@@ -296,14 +353,18 @@ it('shows translated slugs in conflict reports because slugs are public routes, 
 });
 
 it('labels a failing user_roles pair by its own source table', function (): void {
-    $user = new class extends Model {};
+    $user = new class extends Model
+    {
+        /** @use HasFactory<Factory<static>> */
+        use HasFactory;
+    };
     $user->setAttribute('id', 1);
 
     $failure = null;
     try {
         (new AssignVoyagerUserRolesAction)->handle(['1' => $user], [], ['1' => [1]], ['1' => false], 'user_roles');
-    } catch (VoyagerSourceRowException $exception) {
-        $failure = $exception;
+    } catch (VoyagerSourceRowException $voyagerSourceRowException) {
+        $failure = $voyagerSourceRowException;
     }
 
     expect($failure)->toBeInstanceOf(VoyagerSourceRowException::class)->and($failure?->entity)->toBe('user_roles');
@@ -314,7 +375,7 @@ it('refuses to journal a role assignment when permission teams are on and the te
     $user = User::factory()->create();
     $role = Role::query()->create(['name' => 'teamed-role', 'guard_name' => 'web']);
 
-    expect(fn () => (new AssignVoyagerUserRolesAction)->handle(['1' => $user], ['1' => $role], ['1' => 1], ['1' => false]))
+    expect(fn (): array => (new AssignVoyagerUserRolesAction)->handle(['1' => $user], ['1' => $role], ['1' => 1], ['1' => false]))
         ->toThrow(ImportRefusedException::class, 'team key');
 });
 

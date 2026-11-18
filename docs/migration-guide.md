@@ -9,10 +9,11 @@ Voyager Importer reads Voyager's tables directly over a Laravel database connect
 - A Capell 4 application with `capell-app/migration-assistant` and `capell-app/voyager-importer` installed, and Migration Assistant's migrations applied.
 - Enable Blog and Navigation when importing posts and menus respectively. Without them, those entities are skipped.
 - A site in Capell to receive pages and posts, and its numeric ID (`--site-id`).
+- A Capell language for each Voyager translation locale you import, with the source-to-language mapping for `--locale-map`.
 - The theme's layout and blueprint keys for pages and articles, if they are not the site's defaults.
 - A restored scratch copy of the Voyager database. The standard workflow uses its own named Laravel connection with a read-only user; the experimental same-database settings path requires the restricted profiles described below.
 - The source site's public files, on the local `public` disk of the application that runs the import.
-- Your Capell user's ID, for `--actor-id`. Rollback needs an authorised actor.
+- Your Capell user's ID, for `--actor-id`. Rollback needs an actor that holds `import-session.rollback`; see [Rollback](#rollback).
 
 ## Table naming and collisions
 
@@ -59,7 +60,10 @@ Preview is the default. It reports planned counts per entity and lists:
 
 - `missing_prerequisites`, if a layout or blueprint key does not exist on the target site (pass `--page-layout`, `--page-blueprint`, `--article-layout` or `--article-blueprint`);
 - destination URL conflicts (resolve them, or pass `--url-conflict=skip` to import those rows without the URL);
-- source roles that need a non-privileged mapping with `--role-map`.
+- source roles that need a non-privileged mapping with `--role-map`;
+- `unmapped_columns`: page and post columns with content the importer does not map, such as Voyager's standard `excerpt`, `seo_title`, `meta_keywords` and `image`. Execution refuses on these. Map them with a contributor (see the [extension contracts](extension-contracts.md)), or pass `--skip-unmapped` to preview and site execution to import the rows and record the skipped field names in the session result;
+- `unmapped_locales`: source translation locales that site execution cannot place. Every page or post translation locale needs a `--locale-map` entry, even when the code is unchanged (`fr=fr`), and the destination needs that language. Add missing languages in Capell before the site execution;
+- `navigation_conflicts`: source menus whose key the destination site already uses. A fresh Capell install has its own `main` navigation, so a Voyager `main` menu conflicts until you rename or purge the destination navigation.
 
 Global entities (users, roles and settings) and site-owned entities (pages, posts, translations, media, menus and redirects) cannot currently be selected in the same execution. The preview can inspect both; run separate executions in dependency order. When source locales need mapping, pass it to both preview and site execution, for example `--locale-map=fr_FR=fr`.
 
@@ -140,7 +144,7 @@ How to read it:
 
 ## Rollback
 
-Rollback runs from Migration Assistant's artisan commands against the signed rollback report stored with the import session. It needs an authorised actor. The global and site executions create separate sessions: review and roll them back in reverse execution order. Set `SESSION_ID` to the import session ID or UUID and `ACTOR_ID` to the authorised user ID before running these commands for each session.
+Rollback runs from Migration Assistant's artisan commands against the signed rollback report stored with the import session. It needs an authorised actor: an active user who holds the `import-session.rollback` permission, directly or through a role. A global session also needs a global administrator. Capell's `super_admin` role does not include that permission by default, so grant it to the actor's role before the import, or rollback is rejected as unauthorised. Where Capell Admin registers a policy for a record type, such as roles, users and pages, the actor also needs that type's update and delete permissions. If those permissions are missing, for example the role permissions on a fresh install, run `php artisan capell:admin-sync-permissions` to create them. Records without a policy, such as settings, permissions and translations, are covered by the rollback permission and the administrator or site checks above. The global and site executions create separate sessions: review and roll them back in reverse execution order. Set `SESSION_ID` to the import session ID or UUID and `ACTOR_ID` to the authorised user ID before running these commands for each session.
 
 ```bash
 php artisan migration-assistant:rollback-report "${SESSION_ID:?Set SESSION_ID to the import session}"
@@ -148,7 +152,7 @@ php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID t
 php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID to the import session}" --actor="${ACTOR_ID:?Set ACTOR_ID to the authorised user ID}"
 ```
 
-Read the report first, then dry-run it, and only then execute it. Review the results: referenced rows may be soft-deleted or skipped, and imported role assignments can be removed even if an administrator subsequently changed them.
+The report lists each recorded change: the record type, its ID, its site (or global) and whether the import created or updated it. Read the report first, then dry-run it, and only then execute it. Review the results: referenced rows may be soft-deleted or skipped, and imported role assignments can be removed even if an administrator subsequently changed them.
 
 - Roll back a session before anyone edits the imported content. After that, restore the database dump from the freeze step instead.
 - Decide the rollback point and its time limit before the final run, and write it down.
@@ -179,8 +183,8 @@ Read the report first, then dry-run it, and only then execute it. Review the res
 ## Experimental import into the same physical database
 
 The explicit-profile `--in-place` path supports **settings only on MariaDB 10.11**.
-The separate `--in-place-process` arrangement uses an already restricted CLI default
-for shared-user references and built-in site imports; see below. Role pivots and
+The `--dedicated` arrangement runs shared-user references and built-in site
+imports in a child process whose default is the restricted writer; see below. Role pivots and
 contributor callbacks remain unsupported for in-place execution.
 
 Configure `voyager-importer.in_place.reader_connection` and
@@ -226,20 +230,37 @@ remaining entity/contributor and deployment-specific evidence.
 
 **Experimental: settings, shared-user references and pages have been verified in an installed application on MariaDB 10.11.19, including unchanged reruns and protected-source comparisons. Other entity groups still need their receiving-application checks. Page checks used explicit reporting for unsupported custom fields; this does not establish complete site parity.**
 
-Add `--in-place-process` to `--in-place` only in a separately bootstrapped CLI
-whose default is already the table-restricted destination writer. Its configuration
-must contain exactly the three named writer, reader and metadata-inspector profiles;
-set `voyager-importer.in_place.inspector_connection` as well as the reader/writer
-names. The inspector must be SELECT-only with complete global visibility. The
-reader and writer retain the table-grant restrictions above. Never pass an
-administrative database credential or connection into this process. A private
-configuration cache and an empty inherited environment keep the ordinary app
-bootstrap separate. Queue must be synchronous, and cache/session stores must be
-`array`. The importer verifies the resolved default/configuration/PDO and retains
-that arrangement through termination; it never switches the app default at runtime.
+Run these imports with `--in-place --dedicated` from the ordinary application.
+The command does not import anything itself: it writes a private configuration
+cache (mode 0600, in a 0700 directory under `storage/framework`) holding the
+application's configuration with only the three restricted profiles named by
+`voyager-importer.in_place.inspector_connection`, `reader_connection` and
+`writer_connection`, the writer as the default connection, a synchronous queue
+and `array` cache and session stores. Administrative and other application
+connections and Redis credentials are left out. It then starts
+`artisan voyager-importer:import --in-place --in-place-process` as a child with
+no inherited environment variables, so the child boots from that cache alone and
+its default is the restricted writer before any provider runs. The child's
+output and exit code are passed through, and the cache is removed when the child
+exits, including after a failure. Set `migration-assistant.dedicated_process.entry`
+only if Artisan is not at `base_path('artisan')`.
+
+All three profiles must be MariaDB connections without a URL. The inspector must
+be SELECT-only with complete global visibility. The reader and writer retain the
+table-grant restrictions above. The child refuses to run unless it booted from
+the launcher's cache, its default is the writer, its configuration holds exactly
+the three profiles and its environment carries no other database credential,
+database URL or root password. It keeps that arrangement through termination and
+never switches the default at runtime. Running `--in-place-process` directly is
+refused for the same reasons.
+
+Roll back a dedicated import with
+`php artisan migration-assistant:rollback-execute <session> --actor=<id> --dedicated`.
+The rollback runs in the same kind of child, limited to the profiles the import
+recorded in its rollback report.
 
 Preview and execute use the same flags and explicit digest as above, adding
-`--in-place-process`. Import `--only=users` separately with the same source label
+`--dedicated`. Import `--only=users` separately with the same source label
 when content needs author references: this records existing primary keys only,
 without creating, changing or deleting a user, copying passwords, or claiming
 rollback ownership of host identities. Linked references have separate counts.

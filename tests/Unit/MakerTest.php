@@ -7,7 +7,6 @@ use Capell\VoyagerImporter\Console\MakeVoyagerResourceCommand;
 use Capell\VoyagerImporter\Support\CaptureFilamentResourceCommand;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\WidgetModel;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 
 it('refuses core BREADs and custom BREADs without a local application model', function (): void {
@@ -28,8 +27,8 @@ it('does not invoke the generator when the selected source connection is unknown
         throw new RuntimeException('The generator must not be resolved.');
     });
     Artisan::registerCommand(resolve(MakeVoyagerResourceCommand::class));
-    expect(fn () => Artisan::call('voyager-importer:make-resource', ['data_type' => 'widgets', '--connection' => 'missing_voyager_source']))
-        ->toThrow(InvalidArgumentException::class);
+    expect(Artisan::call('voyager-importer:make-resource', ['data_type' => 'widgets', '--connection' => 'missing_voyager_source']))->toBe(1)
+        ->and(Artisan::output())->toContain('missing_voyager_source is not configured');
     expect($generated)->toBeFalse();
 });
 
@@ -57,9 +56,22 @@ it('does not generate files when source BREAD rows cannot be read', function ():
         throw new RuntimeException('The generator must not be resolved.');
     });
     Artisan::registerCommand(resolve(MakeVoyagerResourceCommand::class));
-    expect(fn () => Artisan::call('voyager-importer:make-resource', ['data_type' => 'widgets', '--connection' => 'voyager_fixture']))
-        ->toThrow(QueryException::class);
+    expect(Artisan::call('voyager-importer:make-resource', ['data_type' => 'widgets', '--connection' => 'voyager_fixture']))->toBe(1)
+        ->and(Artisan::output())->toContain('has no Voyager BREAD tables');
     expect($generated)->toBeFalse();
+});
+
+it('refuses a default connection without Voyager BREAD tables instead of reading the destination', function (): void {
+    $generated = false;
+    app()->bind(CaptureFilamentResourceCommand::class, function () use (&$generated): never {
+        $generated = true;
+
+        throw new RuntimeException('The generator must not be resolved.');
+    });
+    Artisan::registerCommand(resolve(MakeVoyagerResourceCommand::class));
+    expect(Artisan::call('voyager-importer:make-resource', ['data_type' => 'widgets']))->toBe(1)
+        ->and(Artisan::output())->toContain('has no Voyager BREAD tables')
+        ->and($generated)->toBeFalse();
 });
 
 it('applies labels, visibility and belongsTo relationships to the generated resource source', function (): void {

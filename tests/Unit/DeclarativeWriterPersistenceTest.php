@@ -5,15 +5,20 @@ declare(strict_types=1);
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Support\TableName;
+use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
 use Capell\MigrationAssistant\Data\DatabaseImportWritePlan;
+use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
+use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\VoyagerImporter\Actions\WriteVoyagerPlannedRecordsAction;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
 use Capell\VoyagerImporter\Models\ImportedRolePermission;
 use Capell\VoyagerImporter\Support\ConfiguredVoyagerSettingsProperty;
+use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
+use Capell\VoyagerImporter\Tests\Fixtures\VoyagerOtherModel;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -79,9 +84,19 @@ it('persists a composite permission pivot once and refuses to resurrect a remove
     $attributes = declarativePermissionPivot();
     $record = new VoyagerPlannedRecord('role_permission', ['role', 12, 'permission', 34], ImportedRolePermission::class, $attributes, pivot: true);
     $writer = new WriteVoyagerPlannedRecordsAction;
+    $rollback = new VoyagerDeclarativeRollbackJournal;
+    $rerun = new VoyagerDeclarativeRollbackJournal;
 
-    expect($writer->handle($source, [$record], ['global' => $session])['role_permission']['created'])->toBe(1)
-        ->and($writer->handle($source, [$record], ['global' => $session])['role_permission']['skipped'])->toBe(1)
+    expect($writer->handle($source, [$record], ['global' => $session], $rollback)['role_permission']['created'])->toBe(1)
+        ->and($rollback->changes('global'))->toBe([])
+        ->and($rollback->manual('global'))->toHaveCount(1)
+        ->and($rollback->manual('global')[0])->toContain((new ImportedRolePermission)->getTable())
+        ->and($rollback->manual('global')[0])->toContain('import source key')
+        ->and($rollback->manual('global')[0])->toContain('php artisan permission:cache-reset')
+        ->and($rollback->permissionsChanged())->toBeTrue()
+        ->and($writer->handle($source, [$record], ['global' => $session], $rerun)['role_permission']['skipped'])->toBe(1)
+        ->and($rerun->manual('global'))->toBe([])
+        ->and($rerun->permissionsChanged())->toBeFalse()
         ->and(DB::table((new ImportedRolePermission)->getTable())->where($attributes)->count())->toBe(1);
     $key = DB::table(TableName::resolve('import_source_keys'))->sole();
     expect($key->source_key_hash)->toBe(hash('sha256', $source->sourceKey('["role",12,"permission",34]')))
@@ -98,8 +113,12 @@ it('adopts only the declared settings default without inserting a duplicate natu
     $id = DB::table('declarative_settings')->insertGetId($before);
     $attributes = array_replace($before, ['payload' => '"Imported notice"']);
     $record = new VoyagerPlannedRecord('setting', 7, ConfiguredVoyagerSettingsProperty::class, $attributes, existingId: $id, adoptBefore: $before);
+    $rollback = new VoyagerDeclarativeRollbackJournal;
 
-    expect((new WriteVoyagerPlannedRecordsAction)->handle($source, [$record], ['global' => $session])['setting']['updated'])->toBe(1)
+    expect((new WriteVoyagerPlannedRecordsAction)->handle($source, [$record], ['global' => $session], $rollback)['setting']['updated'])->toBe(1)
+        ->and($rollback->changes('global'))->toBe([])
+        ->and($rollback->manual('global'))->toHaveCount(1)
+        ->and($rollback->manual('global')[0])->toContain('#' . $id)
         ->and(DB::table('declarative_settings')->count())->toBe(1)
         ->and(DB::table('declarative_settings')->where('id', $id)->value('payload'))->toBe('"Imported notice"');
     $adoption = data_get($session->refresh()->resolution_map, 'adopted_settings.0');
@@ -163,4 +182,18 @@ it('rejects protected reference roots while permitting declared parent and metad
         'meta.lsp.image_id' => ['entity' => 'media', 'key' => 8, 'scope' => 'site:1', 'class' => Media::class],
     ]);
     expect(array_keys($record->references))->toBe(['parent_id', 'meta.lsp.image_id']);
+});
+
+it('refuses a rollback report for a created target that is not a registered rollback target', function (): void {
+    Schema::create('other_widgets', static function (Blueprint $table): void {
+        $table->id();
+        $table->string('name');
+        $table->timestamps();
+    });
+    $widget = VoyagerOtherModel::query()->forceCreate(['name' => 'Unregistered']);
+    $session = ImportSession::query()->create(['kind' => ImportSessionKind::SiteImport, 'source_environment' => 'voyager-db', 'resolution_map' => []]);
+
+    // The declarative run writes its reports inside the import transaction, so this refusal rolls the whole run back.
+    expect(fn (): ImportRollbackReport => CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($widget, ['name' => 'Before'])]))
+        ->toThrow(LogicException::class, 'allowlisted model');
 });

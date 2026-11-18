@@ -30,20 +30,27 @@ it('reports skipped source posts when the optional blog package is absent', func
     $site = Site::factory()->create();
     $preview = ['--connection' => 'voyager_fixture', '--only' => 'posts', '--json' => true];
     expect(Artisan::call('voyager-importer:import', $preview))->toBe(0);
-    expect(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'planned.posts'))->toBe(1);
+    $planned = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect(data_get($planned, 'planned.posts'))->toBe(1)
+        ->and(data_get($planned, 'skipped_without_package'))->toBe(['posts' => 'capell-app/blog']);
+    expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--only' => 'posts']))->toBe(0)
+        ->and(Artisan::output())->toContain('capell-app/blog');
     $execute = [...$preview, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id];
     expect(Artisan::call('voyager-importer:import', $execute))->toBe(0);
-    expect(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.posts.skipped'))->toBe(1);
+    $result = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect(data_get($result, 'entities.posts.skipped'))->toBe(1)
+        ->and(json_encode(data_get($result, 'warnings'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES))->toContain('capell-app/blog');
 });
 
 it('imports and rolls back a published post when Blog is enabled', function (): void {
     CapellCore::registerPackage('capell-app/blog');
     CapellCore::getPackage('capell-app/blog')->installed = true;
     BlogModelRegistrar::register();
-    app()->bind(PublicRenderDataContributorRegistry::class, static fn () => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
+    app()->bind(PublicRenderDataContributorRegistry::class, static fn (): PublicRenderDataContributorRegistry => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
     if (! Schema::hasTable('articles')) {
         (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
     }
+
     $source = VoyagerFixture::load('1.8.0');
     $source->table('posts')->insert(['id' => 20, 'title' => 'Synthetic article', 'body' => '<p>Article body</p>', 'status' => 'PUBLISHED']);
     $site = Site::factory()->create();
@@ -70,10 +77,11 @@ it('uses the supplied source post URL prefix to avoid page URL collisions', func
     CapellCore::registerPackage('capell-app/blog');
     CapellCore::getPackage('capell-app/blog')->installed = true;
     BlogModelRegistrar::register();
-    app()->bind(PublicRenderDataContributorRegistry::class, static fn () => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
+    app()->bind(PublicRenderDataContributorRegistry::class, static fn (): PublicRenderDataContributorRegistry => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
     if (! Schema::hasTable('articles')) {
         (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
     }
+
     $source = VoyagerFixture::load('1.8.0');
     $source->statement('ALTER TABLE posts ADD COLUMN slug TEXT');
     $source->table('posts')->insert(['id' => 21, 'title' => 'Synthetic post title', 'body' => 'Content', 'status' => 'DRAFT', 'slug' => 'fixture']);

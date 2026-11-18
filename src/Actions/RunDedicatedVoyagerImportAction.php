@@ -72,7 +72,7 @@ final class RunDedicatedVoyagerImportAction
         if (in_array('media', $options->only, true)) {
             $classes[] = Media::class;
         }
-        if ($siteOwned && CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
+        if (CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
             $classes[] = StaleCachedUrl::class;
         }
         $classes = array_values(array_unique($classes));

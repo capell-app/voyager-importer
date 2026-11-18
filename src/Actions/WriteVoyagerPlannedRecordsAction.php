@@ -11,13 +11,16 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Actions\StoreImportedMediaAction;
+use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
+use Capell\MigrationAssistant\Data\SourceKeyImportResult;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
 use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
 use Capell\VoyagerImporter\Models\ImportedRolePermission;
+use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
 use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -32,9 +35,10 @@ final class WriteVoyagerPlannedRecordsAction
     /**
      * @param  list<VoyagerPlannedRecord>  $records
      * @param  array<string, ImportSession>  $sessions
+     * @param  VoyagerDeclarativeRollbackJournal|null  $journal  receives every rollback-relevant change, per session scope
      * @return array<string, array<string, int>>
      */
-    public function handle(DatabaseSourceManifest $source, array $records, array $sessions): array
+    public function handle(DatabaseSourceManifest $source, array $records, array $sessions, ?VoyagerDeclarativeRollbackJournal $journal = null): array
     {
         $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required for declarative imports.');
         $counts = [];
@@ -65,18 +69,21 @@ final class WriteVoyagerPlannedRecordsAction
 
             $model = new $record->targetClass;
             $columns = $model->getConnection()->getSchemaBuilder()->getColumnListing($model->getTable());
-            if ($record->mediaPath === null && (array_diff(array_keys($attributes), $columns) !== [] || ($record->siteId !== null && isset($attributes['site_id']) && $attributes['site_id'] !== $record->siteId))) {
+            // A site-owned target must name its site explicitly, and only the record's own site.
+            $siteOwned = $record->mediaPath === null && in_array('site_id', $columns, true);
+            $wrongSite = array_key_exists('site_id', $attributes) ? $attributes['site_id'] !== $record->siteId : $siteOwned;
+            if ($wrongSite || ($record->mediaPath === null && array_diff(array_keys($attributes), $columns) !== [])) {
                 throw new ImportRefusedException('Declared attributes do not match the planned target schema or site.');
             }
 
             if ($record->adoptBefore !== null) {
-                $outcome = $this->setting($source, $session, $record, $key, $attributes);
+                $outcome = $this->setting($source, $session, $record, $key, $attributes, $journal, $scope);
             } elseif ($record->existingId !== null) {
                 $outcome = $this->reference($source, $session, $record, $key, $attributes);
             } elseif ($record->mediaPath !== null) {
-                $outcome = $this->media($session, $record, $key, $attributes);
+                $outcome = $this->media($session, $record, $key, $attributes, $journal, $scope);
             } elseif ($record->pivot) {
-                $outcome = $this->pivot($source, $session, $record, $key, $attributes);
+                $outcome = $this->pivot($source, $session, $record, $key, $attributes, $journal, $scope);
             } else {
                 $result = resolve(SourceKeyImporter::class)->import(
                     $session,
@@ -84,11 +91,15 @@ final class WriteVoyagerPlannedRecordsAction
                     $key,
                     $attributes,
                     $record->targetClass,
-                    static function (Model $target) use ($attributes, $columns, $session, $plan): Model {
+                    static function (Model $target) use ($attributes, $columns, $session, $plan, $record): Model {
                         if ($target instanceof Translation) {
                             $ownerClass = Relation::getMorphedModel($attributes['translatable_type']) ?? $attributes['translatable_type'];
                             $plan->assertTargetClass($ownerClass);
                             $owner = $ownerClass::query()->withoutGlobalScopes()->findOrFail($attributes['translatable_id']);
+                            $ownerSite = $owner->getAttribute('site_id');
+                            if (array_key_exists('site_id', $owner->getAttributes()) && ($ownerSite === null ? $record->siteId !== null : ! is_numeric($ownerSite) || (int) $ownerSite !== $record->siteId)) {
+                                throw new ImportRefusedException('A translated record belongs to another site than this import.');
+                            }
 
                             return resolve(SaveImportedVoyagerTranslationAction::class)->handle($target, $attributes, $owner, $session->user_id);
                         }
@@ -124,6 +135,7 @@ final class WriteVoyagerPlannedRecordsAction
                     },
                 );
                 $outcome = $result->outcome;
+                $this->recordChange($journal, $scope, $record->targetClass, $result);
             }
 
             $counts[$record->entity] ??= ['created' => 0, 'updated' => 0, 'skipped' => 0, 'conflict' => 0, 'failed' => 0];
@@ -137,7 +149,7 @@ final class WriteVoyagerPlannedRecordsAction
     }
 
     /** @param array<string, mixed> $attributes */
-    private function setting(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    private function setting(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes, ?VoyagerDeclarativeRollbackJournal $journal, string $scope): string
     {
         $plan = $source->writePlan ?? throw new ImportRefusedException('A physical write plan is required.');
         $class = resolve(ResolveInPlaceVoyagerSettingsTargetAction::class)->handle($plan->writerConnection);
@@ -154,7 +166,7 @@ final class WriteVoyagerPlannedRecordsAction
                 throw new ImportRefusedException('An adopted settings identity changed.');
             }
 
-            return resolve(SourceKeyImporter::class)->import(
+            $result = resolve(SourceKeyImporter::class)->import(
                 $session,
                 $record->entity,
                 $key,
@@ -165,7 +177,10 @@ final class WriteVoyagerPlannedRecordsAction
 
                     return $target;
                 },
-            )->outcome;
+            );
+            $this->recordChange($journal, $scope, $class, $result);
+
+            return $result->outcome;
         }
 
         $adoptBefore = $record->adoptBefore ?? throw new ImportRefusedException('An explicit settings baseline is required.');
@@ -195,6 +210,9 @@ final class WriteVoyagerPlannedRecordsAction
         $adopted[] = ['target_id' => $targetId, 'target_class' => $class, 'before_image' => $before, 'before_sha256' => $this->checksum($before)];
         $resolution['adopted_settings'] = $adopted;
         $session->forceFill(['resolution_map' => $resolution])->save();
+        // The rollback executor cannot both restore an adopted row and remove the mapping this adoption created, so the
+        // report names it for manual restoration from the before image kept in the session's adopted settings.
+        $journal?->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_adopted_setting', ['class' => $class, 'id' => (string) $targetId]));
 
         return 'updated';
     }
@@ -234,7 +252,7 @@ final class WriteVoyagerPlannedRecordsAction
     }
 
     /** @param array<string, mixed> $attributes */
-    private function media(ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    private function media(ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes, ?VoyagerDeclarativeRollbackJournal $rollback, string $scope): string
     {
         $mediaPath = $record->mediaPath;
         if ($record->targetClass !== Media::class || $record->siteId === null || $mediaPath === null) {
@@ -291,6 +309,8 @@ final class WriteVoyagerPlannedRecordsAction
                 throw new ImportRefusedException('An imported media binary is unavailable.');
             }
 
+            $this->recordChange($rollback, $scope, Media::class, $result);
+
             return $result->outcome;
         } finally {
             fclose($stream);
@@ -344,7 +364,7 @@ final class WriteVoyagerPlannedRecordsAction
     }
 
     /** @param array<string, mixed> $attributes */
-    private function pivot(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes): string
+    private function pivot(DatabaseSourceManifest $source, ImportSession $session, VoyagerPlannedRecord $record, string $key, array $attributes, ?VoyagerDeclarativeRollbackJournal $journal, string $scope): string
     {
         if (! in_array($record->targetClass, [ImportedRoleAssignment::class, ImportedRolePermission::class], true)) {
             throw new ImportRefusedException('Only declared permission pivots support composite target identities.');
@@ -368,6 +388,9 @@ final class WriteVoyagerPlannedRecordsAction
 
         if (! $exists) {
             $db->table($table)->insert($attributes);
+            // In-place rollback reports cannot journal permission pivots, so each inserted row is listed for manual removal.
+            $journal?->markPermissionsChanged();
+            $journal?->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_pivot', ['table' => $table, 'row' => json_encode($attributes, JSON_THROW_ON_ERROR)]));
         }
 
         if ($mapping === null) {
@@ -375,6 +398,17 @@ final class WriteVoyagerPlannedRecordsAction
         }
 
         return $exists ? 'skipped' : 'created';
+    }
+
+    /** @param class-string<Model> $class */
+    private function recordChange(?VoyagerDeclarativeRollbackJournal $journal, string $scope, string $class, SourceKeyImportResult $result): void
+    {
+        if (! $journal instanceof VoyagerDeclarativeRollbackJournal || ! in_array($result->outcome, ['created', 'updated'], true)) {
+            return;
+        }
+
+        $target = (new $class)->newQueryWithoutScopes()->whereKey($result->targetId)->firstOrFail();
+        $journal->recordChange($scope, new DatabaseRollbackChange($target, $result->beforeImage, $result));
     }
 
     /** @param array<string, mixed> $attributes */

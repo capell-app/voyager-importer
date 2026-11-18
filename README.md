@@ -2,28 +2,25 @@
 
 <!-- prettier-ignore-start -->
 
-## What It Does
+Before Capell writes anything, you get a report of what your old Voyager database holds, from its content types and menus to the custom tables that will stay behind. Then you preview the import and, once it looks right, run it. A developer does this from the command line, with no screen in the admin.
 
-Voyager Importer inspects a Voyager database, previews migration counts without loading Voyager classes, and runs guarded imports of supported content that can be rolled back.
+Start with a restored copy of the Voyager database, meaning the old site's database loaded as a copy the import reads. Image and other files must already be copied onto the site's public storage folder. Posts need Blog installed and menus need Navigation.
+
+Pages and media move as site content, and redirects and translations can come across too. User accounts with their roles, and settings, move in a separate run. Password hashes are copied unchanged. Voyager's administrator and other privileged roles are refused unless you map them to a lower role. Custom tables, such as products or orders, stay behind unless a developer adds an importer for them. Each real run is recorded as a session you can roll back. Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand. Pages and posts arrive as drafts. With the publish option, rows that were published in Voyager are published in Capell too.
 
 - **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/extensions/voyager-importer).
 - **Licence:** Published under MIT in `composer.json`.
 - **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.75`, `capell-app/migration-assistant ^1.0.51`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
 - **Install:** `composer require capell-app/voyager-importer`.
 
-Operators review an inventory and a preview, then run `voyager-importer:import --execute` after a confirmation; each execution is a recorded session that can be rolled back.
-
-## Who It Is For
-
-**For developers:** A typed contributor contract provides a place to describe host-specific mappings.
-
-**For teams:** A preview shows migration teams the source counts before any import is attempted, and an executed import can be rolled back.
-
 ## Quick Start
 
 1. Install the package: `composer require capell-app/voyager-importer`.
-2. See it working: run `php artisan voyager-importer:inventory`.
-3. Run `php artisan list voyager-importer` and confirm these commands are listed: `voyager-importer:import`, `voyager-importer:inventory`, `voyager-importer:make-resource`, `voyager-importer:reconcile-legacy`. Run any of them with `--help` to see its options.
+2. Run `php artisan list voyager-importer` and confirm these commands are listed: `voyager-importer:import`, `voyager-importer:inventory`, `voyager-importer:make-resource`, `voyager-importer:reconcile-legacy`. Run any of them with `--help` to see its options.
+
+## For Developers
+
+A typed contributor contract provides a place to describe host-specific mappings.
 
 ## Configure
 
@@ -36,9 +33,9 @@ Operators review an inventory and a preview, then run `voyager-importer:import -
 
 ## Screens And Workflow
 
-![Voyager Importer extension preview image](docs/assets/marketplace/extension-card.jpg)
+![Marketplace card for Voyager Importer with two simple screen outlines and the steps Install, Use and Evolve](docs/assets/marketplace/extension-card.jpg)
 
-- Voyager Importer extension preview for Marketplace cards.
+- The importer runs from the command line, so there is no admin screen to show.
 
 ## Install Impact
 
@@ -59,10 +56,9 @@ Operators review an inventory and a preview, then run `voyager-importer:import -
 | Symptom | Likely cause | Check | Fix |
 | --- | --- | --- | --- |
 | Package surface is missing after install | Provider or manifest is not loaded | Confirm `capell.json`, package `composer.json`, and provider registration | Reinstall the package, refresh Composer autoload, and clear host caches |
-| Execution refuses the source label or reports a changed server | The label is unknown, or it is bound to a different database server | Compare the label and connection with those used for the earlier session | Reuse the original label; if the source has genuinely moved rerun with `--repoint-source`, or use `--new-source` to bind a server registered to another label |
-| Duplicate permission keys appear as skipped | Voyager permissions rows repeat a key | Read the skipped count in the session result | No action is needed; each key is imported once and repeats are counted as skipped duplicates |
-| A column such as avatar is reported as unmapped | The destination table has no such column | Check the destination users table | Add the column, or rerun with `--skip-unmapped` to record the skipped field names |
-| Execution fails | A source row or destination write was rejected | Read the `Cause:` line, which names the exception class and, for a database error, its SQLSTATE and driver code without row values | Fix the cause, then resume with `--session=<uuid>` and the same `--connection` and `--source-label` |
+| The inventory lists Capell tables instead of Voyager ones | No `--connection` was given, so the command read the application's own database and printed a warning | Look for the warning about `--connection` above the report | Add a database connection for the restored Voyager copy and run `php artisan voyager-importer:inventory --connection=<name>` |
+| Posts or menus are counted as skipped | Blog stores posts and Navigation stores menus, and the needed package is not installed and enabled | Read `skipped_without_package` in the preview, or the warnings after the run | Install and enable Blog or Navigation, then run the import again |
+| `voyager-importer:make-resource` is not listed | The resource generator writes application code, so it is only registered when `APP_ENV` is `local`, `dev`, `development` or `testing` | Run `php artisan env` on the machine where you ran `php artisan list voyager-importer` | Generate resources on a development machine and commit them, rather than on the live server |
 
 ## Upgrading
 
