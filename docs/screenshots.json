@@ -1,15 +1,52 @@
 {
     "package": "voyager-importer",
     "composerName": "capell-app/voyager-importer",
-    "generatedFor": "deployment-screenshot-runner",
+    "generatedFor": "shared-capell-screenshot-runner",
+    "provenancePolicy": "runner-only-v1",
     "requiresInstalledPackage": true,
     "outputDirectory": "packages/voyager-importer/docs/screenshots",
-    "entries": [],
+    "entries": [
+        {
+            "id": "voyager-import-session",
+            "title": "Completed Voyager import session in Migration Assistant.",
+            "package": "voyager-importer",
+            "surface": "admin",
+            "targetType": "admin-resource",
+            "target": "/admin/migration-assistant/import-sessions/{record}",
+            "required": false,
+            "notes": "Use the real session created by the Voyager command from a synthetic database. Migration Assistant displays the saved result and rollback report.",
+            "useCase": "An operator reviews what the Voyager import created before publishing migrated content.",
+            "screenshotPath": "packages/voyager-importer/docs/screenshots/voyager-import-session.png",
+            "scenario": "admin-index",
+            "url": "/screenshot-fixtures/voyager-importer/session",
+            "waitFor": ".fi-section:has-text(\"Result summary\")",
+            "fullPage": true,
+            "maxHeight": 1090,
+            "evidenceKind": "installed-app-filament-capture",
+            "fixtureKind": "installed-app-disposable-seed",
+            "user": "admin",
+            "colorSchemes": ["light"],
+            "requiresPackages": [
+                "capell-app/voyager-importer",
+                "capell-app/migration-assistant"
+            ],
+            "beforeWait": [
+                {
+                    "type": "click",
+                    "selector": ".fi-section:has-text(\"Signed rollback reports\") .fi-section-collapse-btn[aria-expanded=\"true\"]"
+                },
+                {
+                    "type": "waitFor",
+                    "selector": ".fi-section:has-text(\"Signed rollback reports\") .fi-section-collapse-btn[aria-expanded=\"false\"]"
+                }
+            ]
+        }
+    ],
     "notCaptured": [
         {
             "id": "voyager-preview-command",
             "surface": "console",
-            "reason": "The preview and execution commands have no installed application screen to capture; capture evidence remains pending."
+            "reason": "Preview and execution run in the terminal. The saved execution result is captured in Migration Assistant."
         }
     ]
 }

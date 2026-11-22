@@ -8,14 +8,14 @@ Start with a restored copy of the Voyager database, meaning the old site's datab
 
 Pages and media move as site content, and redirects and translations can come across too. User accounts with their roles, and settings, move in a separate run. Password hashes are copied unchanged. Voyager's administrator and other privileged roles are refused unless you map them to a lower role. Custom tables, such as products or orders, stay behind unless a developer adds an importer for them. Each real run is recorded as a session you can roll back. Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand. Pages and posts arrive as drafts. With the publish option, rows that were published in Voyager are published in Capell too.
 
-- **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/extensions/voyager-importer).
+- **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/marketplace/extensions/voyager-importer).
 - **Licence:** Published under MIT in `composer.json`.
 - **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.75`, `capell-app/migration-assistant ^1.0.51`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
-- **Install:** `composer require capell-app/voyager-importer`.
+- **Install:** `composer require capell-app/voyager-importer:@beta`.
 
 ## Quick Start
 
-1. Install the package: `composer require capell-app/voyager-importer`.
+1. Install the package: `composer require capell-app/voyager-importer:@beta`.
 2. Run `php artisan list voyager-importer` and confirm these commands are listed: `voyager-importer:import`, `voyager-importer:inventory`, `voyager-importer:make-resource`, `voyager-importer:reconcile-legacy`. Run any of them with `--help` to see its options.
 
 ## For Developers
@@ -33,9 +33,9 @@ A typed contributor contract provides a place to describe host-specific mappings
 
 ## Screens And Workflow
 
-![Marketplace card for Voyager Importer with two simple screen outlines and the steps Install, Use and Evolve](docs/assets/marketplace/extension-card.jpg)
+![Completed Voyager import session in Migration Assistant](docs/screenshots/voyager-import-session.png)
 
-- The importer runs from the command line, so there is no admin screen to show.
+- Completed Voyager import session in Migration Assistant (admin).
 
 ## Install Impact
 

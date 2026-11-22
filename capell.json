@@ -161,9 +161,9 @@
         ],
         "screenshots": [
             {
-                "path": "docs/assets/marketplace/extension-card.jpg",
-                "alt": "Marketplace card for Voyager Importer with two simple screen outlines and the steps Install, Use and Evolve",
-                "caption": "The importer runs from the command line, so there is no admin screen to show."
+                "path": "docs/screenshots/voyager-import-session.png",
+                "alt": "A completed import session in Capell with two pages created and no conflicts",
+                "caption": "After running Voyager Importer from the command line, review the completed session in Migration Assistant."
             }
         ],
         "categories": ["admin", "console", "operations"]
