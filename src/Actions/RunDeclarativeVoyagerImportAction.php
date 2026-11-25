@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Actions;
 
-use Capell\Core\Facades\CapellCore;
-use Capell\HtmlCache\Models\StaleCachedUrl;
 use Capell\MigrationAssistant\Actions\AssertDedicatedImportProcessAction;
 use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
 use Capell\MigrationAssistant\Actions\InspectDatabaseImportWritePlanAction;
@@ -16,6 +14,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
+use Capell\VoyagerImporter\Bridges\VoyagerHtmlCacheBridge;
 use Capell\VoyagerImporter\Contracts\VoyagerDeclarativeImportContributor;
 use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
 use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
@@ -40,9 +39,10 @@ final class RunDeclarativeVoyagerImportAction
             throw new ImportRefusedException('A declarative import requires explicit restricted profiles, sources and targets.');
         }
 
-        if (CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
+        $staleUrlClass = VoyagerHtmlCacheBridge::staleUrlClass();
+        if ($staleUrlClass !== null) {
             // Marking the imported sites' cached URLs stale after commit is a planned write like any other.
-            $targetClasses = array_values(array_unique([...$targetClasses, StaleCachedUrl::class]));
+            $targetClasses = array_values(array_unique([...$targetClasses, $staleUrlClass]));
         }
 
         app()->singletonIf(AssertDedicatedImportProcessAction::class);

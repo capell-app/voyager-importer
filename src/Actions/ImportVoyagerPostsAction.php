@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Actions;
 
-use Capell\Blog\Models\Article;
-use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\PageUrl;
@@ -17,10 +15,12 @@ use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
+use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Data\VoyagerPageImportResult;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
@@ -38,7 +38,8 @@ final class ImportVoyagerPostsAction
         if (! in_array('posts', $source->tables, true)) {
             return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
         }
-        if (! CapellCore::isPackageAvailable('capell-app/blog')) {
+        $article = VoyagerBlogBridge::newArticle();
+        if (! $article instanceof Model) {
             return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
         }
         if ($options->siteId === null || $session->target_type !== 'site' || $session->target_id !== $options->siteId) {
@@ -87,7 +88,7 @@ final class ImportVoyagerPostsAction
                     }
                 }
                 $columnMapper = resolve(MapVoyagerColumnsAction::class);
-                $custom = $columnMapper->handle('posts', $row, new Article);
+                $custom = $columnMapper->handle('posts', $row, clone $article);
                 foreach ($custom as $field => $value) {
                     if (is_string($value)) {
                         $unmapped = 0;
@@ -101,7 +102,7 @@ final class ImportVoyagerPostsAction
                         }
                     }
                 }
-                $author = $authors->handle('posts', $id, $row['author_id'] ?? null, new Article, $session, $source);
+                $author = $authors->handle('posts', $id, $row['author_id'] ?? null, clone $article, $session, $source);
                 if ($author['report'] !== null) {
                     $skippedFields[] = $author['report'];
                 }
@@ -138,8 +139,8 @@ final class ImportVoyagerPostsAction
                     'post',
                     $key,
                     $data,
-                    Article::class,
-                    static function (Article $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author): Article {
+                    $article::class,
+                    static function (Model $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author): Model {
                         $page->forceFill([
                             ...$custom,
                             ...$author['attributes'],
@@ -159,7 +160,7 @@ final class ImportVoyagerPostsAction
                 if ($result->outcome === 'conflict') {
                     continue;
                 }
-                $page = Article::query()->withoutGlobalScopes()->findOrFail($result->targetId);
+                $page = VoyagerBlogBridge::findArticle($result->targetId) ?? throw new ImportRefusedException('A destination post is unavailable.');
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }

@@ -12,8 +12,7 @@ use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
-use Capell\Navigation\Models\Navigation;
-use Capell\Navigation\Support\SafeUrl;
+use Capell\VoyagerImporter\Bridges\VoyagerNavigationBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Data\VoyagerMenuItem;
@@ -34,7 +33,8 @@ final class ImportVoyagerMenusAction
         if (! in_array('menus', $source->tables, true)) {
             return new VoyagerPageImportResult($counts->toArray(), $changes);
         }
-        if (! CapellCore::isPackageAvailable('capell-app/navigation')) {
+        $navigationClass = VoyagerNavigationBridge::navigationClass();
+        if ($navigationClass === null) {
             return new VoyagerPageImportResult($counts->toArray(), $changes);
         }
         if ($options->siteId === null || $session->target_type !== 'site' || $session->target_id !== $options->siteId) {
@@ -62,22 +62,12 @@ final class ImportVoyagerMenusAction
                     'menu',
                     $source->sourceKey((string) $id),
                     $attributes,
-                    Navigation::class,
-                    static function (Navigation $navigation) use ($attributes): Navigation {
-                        if (! $navigation->exists && Navigation::query()->where('key', $attributes['key'])->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->exists()) {
-                            throw new ImportRefusedException('A destination navigation already exists.');
-                        }
-                        if (! $navigation->exists && Navigation::onlyTrashed()->where('key', $attributes['key'])->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->exists()) {
-                            throw new ImportRefusedException('A soft-deleted destination navigation holds this key; restore or purge it first.');
-                        }
-                        $navigation->forceFill($attributes)->save();
-
-                        return $navigation;
-                    },
+                    $navigationClass,
+                    VoyagerNavigationBridge::menuWriter($attributes),
                 );
                 $counts->record($result->outcome);
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
-                    $target = Navigation::query()->withoutGlobalScopes()->findOrFail($result->targetId);
+                    $target = VoyagerNavigationBridge::findForRollback($result->targetId);
                     $changes[] = new DatabaseRollbackChange($target, $result->beforeImage, $result);
                 }
             } catch (VoyagerSourceRowException $exception) {
@@ -138,7 +128,7 @@ final class ImportVoyagerMenusAction
                     // Voyager dropdown headers carry no URL; keep them as non-navigating group items.
                     $url = '#';
                 }
-                if (! is_string($url) || ! SafeUrl::isSafe($url)) {
+                if (! is_string($url) || ! VoyagerNavigationBridge::isSafeUrl($url)) {
                     throw new ImportRefusedException('A source menu item has an unsafe URL.');
                 }
                 $target = $row->target ?? null;

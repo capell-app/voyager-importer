@@ -4,14 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Actions;
 
-use Capell\Blog\Models\Article;
-use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\ContentGraphEdge;
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Translation;
-use Capell\HtmlCache\Models\StaleCachedUrl;
 use Capell\MigrationAssistant\Actions\AssertDedicatedImportProcessAction;
 use Capell\MigrationAssistant\Actions\InspectDatabaseImportWritePlanAction;
 use Capell\MigrationAssistant\Actions\RegisterDatabaseSourceLabelAction;
@@ -21,7 +18,9 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
-use Capell\Navigation\Models\Navigation;
+use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
+use Capell\VoyagerImporter\Bridges\VoyagerHtmlCacheBridge;
+use Capell\VoyagerImporter\Bridges\VoyagerNavigationBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Support\VoyagerDbImportExecutor;
@@ -53,15 +52,17 @@ final class RunDedicatedVoyagerImportAction
             array_push($classes, Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class);
         }
         if (in_array('posts', $options->only, true)) {
-            if (CapellCore::isPackageAvailable('capell-app/blog')) {
-                $classes[] = Article::class;
+            $articleClass = VoyagerBlogBridge::articleClass();
+            if ($articleClass !== null) {
+                $classes[] = $articleClass;
             } else {
                 throw InPlaceDatabaseRefusalReason::Unsupported->exception('Importing posts needs the Blog package.');
             }
         }
         if (in_array('menus', $options->only, true)) {
-            if (CapellCore::isPackageAvailable('capell-app/navigation')) {
-                $classes[] = Navigation::class;
+            $navigationClass = VoyagerNavigationBridge::navigationClass();
+            if ($navigationClass !== null) {
+                $classes[] = $navigationClass;
             } else {
                 throw InPlaceDatabaseRefusalReason::Unsupported->exception('Importing menus needs the Navigation package.');
             }
@@ -72,8 +73,9 @@ final class RunDedicatedVoyagerImportAction
         if (in_array('media', $options->only, true)) {
             $classes[] = Media::class;
         }
-        if (CapellCore::isPackageAvailable('capell-app/html-cache') && CapellCore::isPackageEnabled('capell-app/html-cache')) {
-            $classes[] = StaleCachedUrl::class;
+        $staleUrlClass = VoyagerHtmlCacheBridge::staleUrlClass();
+        if ($staleUrlClass !== null) {
+            $classes[] = $staleUrlClass;
         }
         $classes = array_values(array_unique($classes));
         $keys = ['capell.database', 'capell.roles.super_admin', 'filament-shield.super_admin.name', 'auth.defaults.guard', 'permission.models', 'settings.default_repository', 'settings.repositories', 'auth.providers.users.model', 'permission.table_names', 'permission.column_names', 'permission.teams', 'voyager-importer.in_place', 'migration-assistant.rollback_targets', 'database.default', 'queue.default', 'cache.default', 'session.driver', 'html-cache'];

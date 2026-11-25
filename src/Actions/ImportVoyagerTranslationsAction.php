@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Actions;
 
-use Capell\Blog\Models\Article;
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
@@ -15,6 +14,7 @@ use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
+use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Data\VoyagerPageImportResult;
@@ -155,13 +155,9 @@ final class ImportVoyagerTranslationsAction
         return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
     }
 
-    /** @return class-string<Article>|null */
+    /** @return class-string<Model>|null */
     private function postModel(): ?string
     {
-        if (! CapellCore::isPackageAvailable('capell-app/blog')) {
-            return null;
-        }
-
-        return Article::class;
+        return VoyagerBlogBridge::articleClass();
     }
 }

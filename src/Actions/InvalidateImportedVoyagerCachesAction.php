@@ -6,10 +6,9 @@ namespace Capell\VoyagerImporter\Actions;
 
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Support\TableName;
-use Capell\HtmlCache\Actions\MarkAllCachedUrlsStaleAction;
-use Capell\HtmlCache\Actions\MarkCachedUrlsForSiteStaleAction;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
+use Capell\VoyagerImporter\Bridges\VoyagerHtmlCacheBridge;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
 
@@ -44,8 +43,8 @@ final class InvalidateImportedVoyagerCachesAction
 
         try {
             return $session->target_type === 'site'
-                ? MarkCachedUrlsForSiteStaleAction::run($session->target_id, 'voyager_import')
-                : MarkAllCachedUrlsStaleAction::run('voyager_import');
+                ? VoyagerHtmlCacheBridge::markSiteStale($session->target_id, 'voyager_import')
+                : VoyagerHtmlCacheBridge::markAllStale('voyager_import');
         } catch (Throwable $throwable) {
             if (DatabaseImportWriteGuard::isDedicated()) {
                 throw $throwable;

@@ -8,7 +8,7 @@ use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
-use Capell\Navigation\Models\Navigation;
+use Capell\VoyagerImporter\Bridges\VoyagerNavigationBridge;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 
@@ -45,24 +45,13 @@ final class DetectVoyagerNavigationConflictsAction
         $owned = DB::table(TableName::resolve('import_source_keys'))
             ->where('site_scope', 'site:' . $siteId)
             ->where('source_environment', 'voyager-db')
-            ->where('target_class', Navigation::class)
+            ->where('target_class', VoyagerNavigationBridge::navigationClass())
             ->where('entity_type', 'menu')
             ->when($manifest instanceof DatabaseSourceManifest, static fn ($query) => $query->where('source_identity', $manifest?->sourceIdentity))
             ->pluck('target_id')
             ->map(static fn (mixed $id): string => is_int($id) || is_string($id) ? (string) $id : '')
             ->all();
-        /** @var array<string, array{live: bool, trashed: bool}> $held */
-        $held = [];
-        foreach (Navigation::query()->withTrashed()->where('site_id', $siteId)->where('language_id', $site->language_id)->get(['id', 'key', 'deleted_at']) as $navigation) {
-            $key = $navigation->key;
-            $navigationId = $navigation->getKey();
-            if (! is_string($key) || ! is_int($navigationId) || in_array((string) $navigationId, $owned, true)) {
-                continue;
-            }
-
-            $held[$key] = ['live' => ($held[$key]['live'] ?? false) || $navigation->deleted_at === null, 'trashed' => ($held[$key]['trashed'] ?? false) || $navigation->deleted_at !== null];
-        }
-
+        $held = VoyagerNavigationBridge::heldKeys($siteId, $site->language_id, $owned);
         $conflicts = [];
         foreach ($source->table('menus')->where('name', '!=', 'admin')->orderBy('id')->cursor() as $menu) {
             $id = $menu->id ?? null;
