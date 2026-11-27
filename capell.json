@@ -6,6 +6,7 @@
     "kind": "package",
     "capellApiVersion": "^1.0",
     "version": "1.0.0",
+    "launchStatus": "preview",
     "description": "Inspect a Laravel Voyager database and import its pages, media and more into Capell from the command line, with rollback.",
     "product": {
         "group": "Capell Operations",
@@ -164,6 +165,11 @@
                 "path": "docs/screenshots/voyager-import-session.png",
                 "alt": "A completed import session in Capell with two pages created and no conflicts",
                 "caption": "After running Voyager Importer from the command line, review the completed session in Migration Assistant."
+            },
+            {
+                "path": "docs/screenshots/voyager-imported-pages.png",
+                "alt": "The Capell Pages list with two pages imported from a Voyager database, both marked as drafts",
+                "caption": "Pages and posts from Voyager arrive as drafts, ready to review and publish."
             }
         ],
         "categories": ["admin", "console", "operations"]

@@ -8,7 +8,7 @@ Start with a restored copy of the Voyager database, meaning the old site's datab
 
 Pages and media move as site content, and redirects and translations can come across too. User accounts with their roles, and settings, move in a separate run. Password hashes are copied unchanged. Voyager's administrator and other privileged roles are refused unless you map them to a lower role. Custom tables, such as products or orders, stay behind unless a developer adds an importer for them. Each real run is recorded as a session you can roll back. Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand. Pages and posts arrive as drafts. With the publish option, rows that were published in Voyager are published in Capell too.
 
-- **Price and availability:** Not yet listed on the Capell Marketplace; price and availability are published with the listing.
+- **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/marketplace/extensions/voyager-importer).
 - **Licence:** Published under MIT in `composer.json`.
 - **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.75`, `capell-app/migration-assistant ^1.0.51`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
 - **Install:** `composer require capell-app/voyager-importer:@beta`.
@@ -35,7 +35,10 @@ A typed contributor contract provides a place to describe host-specific mappings
 
 ![Completed Voyager import session in Migration Assistant](docs/screenshots/voyager-import-session.png)
 
+![Pages created by the Voyager import, listed as drafts](docs/screenshots/voyager-imported-pages.png)
+
 - Completed Voyager import session in Migration Assistant (admin).
+- Pages created by the Voyager import, listed as drafts (admin).
 
 ## Install Impact
 
