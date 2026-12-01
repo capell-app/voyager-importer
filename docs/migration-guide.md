@@ -30,7 +30,7 @@ Rehearse against a restored scratch copy. For the standard separate-database wor
 2. Add a Laravel connection for it in `config/database.php`, such as `voyager`.
 3. Pass that name as `--connection`.
 
-The standard workflow refuses Laravel's default connection and aliases of the destination database. Keep the restored source copy unchanged, for example by restricting writes to it. The explicit [`--in-place` settings path](#experimental-import-into-the-same-physical-database) instead reads the logical default or named source through a dedicated reader and writes through a restricted destination profile. That explicit-profile path supports settings on MariaDB 10.11. The dedicated-process arrangement below also provides read-only shared-user references and the existing built-in site import sequence.
+The standard workflow refuses Laravel's default connection and aliases of the destination database. Keep the restored source copy unchanged, for example by restricting writes to it. The explicit [`--in-place` settings path](#experimental-import-into-the-same-physical-database) instead reads the logical default or named source through a dedicated reader and writes through a restricted destination profile. That explicit-profile path supports settings on MariaDB 10.11 and 11.8. The dedicated-process arrangement below also provides read-only shared-user references and the existing built-in site import sequence.
 
 Choose one short, stable source label for the whole migration, such as `customer-a-2026`, and use it for every preview, execution and resume.
 
@@ -152,7 +152,7 @@ php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID t
 php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID to the import session}" --actor="${ACTOR_ID:?Set ACTOR_ID to the authorised user ID}"
 ```
 
-The report lists each recorded change: the record type, its ID, its site (or global) and whether the import created or updated it. Read the report first, then dry-run it, and only then execute it. Review the results: referenced rows may be soft-deleted or skipped, and imported role assignments can be removed even if an administrator subsequently changed them.
+The report lists each recorded change: the record type, its ID, its site (or global) and whether the import created or updated it. Read the report first, then dry-run it, and only then execute it. Review the results: referenced rows may be soft-deleted or skipped. The rollback never removes a role assignment the import made, because one granted again by hand looks the same, unless the user or role the assignment connects no longer exists, for example because the rollback deleted it. It lists each one it keeps under the manual instructions, with any that give admin access first, and exits with code 3 while any remain, so remove the ones that should go, such as an imported administrator role, before you treat the rollback as finished.
 
 - Roll back a session before anyone edits the imported content. After that, restore the database dump from the freeze step instead.
 - Decide the rollback point and its time limit before the final run, and write it down.
@@ -182,7 +182,7 @@ The report lists each recorded change: the record type, its ID, its site (or glo
 
 ## Experimental import into the same physical database
 
-The explicit-profile `--in-place` path supports **settings only on MariaDB 10.11**.
+The explicit-profile `--in-place` path supports **settings only on MariaDB 10.11 and 11.8**. Every other server, including other MariaDB series and MySQL, is refused. The write plan records the series, so a server upgraded between preview and execution or rollback changes the plan and is refused.
 The `--dedicated` arrangement runs shared-user references and built-in site
 imports in a child process whose default is the restricted writer; see below. Role pivots and
 contributor callbacks remain unsupported for in-place execution.
@@ -228,7 +228,7 @@ remaining entity/contributor and deployment-specific evidence.
 
 ### Dedicated restricted CLI process
 
-**Experimental: settings, shared-user references and pages have been verified in an installed application on MariaDB 10.11.19, including unchanged reruns and protected-source comparisons. Other entity groups still need their receiving-application checks. Page checks used explicit reporting for unsupported custom fields; this does not establish complete site parity.**
+**Experimental: settings, shared-user references and pages have been verified in an installed application on MariaDB 10.11.19, and the in-place MariaDB suite also passes on 11.8.10, including unchanged reruns and protected-source comparisons. Other entity groups still need their receiving-application checks. Page checks used explicit reporting for unsupported custom fields; this does not establish complete site parity.**
 
 Run these imports with `--in-place --dedicated` from the ordinary application.
 The command does not import anything itself: it writes a private configuration

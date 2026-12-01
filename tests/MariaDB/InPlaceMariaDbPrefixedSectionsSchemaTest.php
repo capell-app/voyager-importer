@@ -7,6 +7,7 @@ namespace Capell\VoyagerImporter\Tests\MariaDB;
 use Capell\Core\Enums\Database\DatabaseCapability;
 use Capell\Core\Facades\CapellDatabase;
 use Capell\Core\Support\TableName;
+use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbTestCase;
 use Illuminate\Database\Migrations\Migration;
@@ -23,7 +24,7 @@ final class InPlaceMariaDbPrefixedSectionsSchemaTest extends InPlaceMariaDbTestC
         $admin = DB::connection();
         $version = data_get($admin->selectOne('SELECT VERSION() AS version'), 'version');
         $this->assertIsString($version);
-        $this->assertStringStartsWith('10.11.', $version);
+        $this->assertNotNull(InPlaceMariaDbSeries::fromVersion($version));
         $this->assertSame(InPlaceMariaDbFixture::environment()->database, $admin->getDatabaseName());
         $this->assertSame('capell_sections', TableName::resolve('sections'));
 

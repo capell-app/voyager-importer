@@ -14,7 +14,9 @@ use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Support\RollbackProvenance;
+use Capell\Tests\Fixtures\Models\User;
 use Capell\VoyagerImporter\Actions\RunDeclarativeVoyagerImportAction;
+use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
 use Capell\VoyagerImporter\Models\ImportedRolePermission;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceDeclarativeContributor;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbFixture;
@@ -253,7 +255,7 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
         $this->assertSame(0, $admin->table($mediaTable)->count());
     }
 
-    public function test_a_declarative_import_whose_rollback_report_cannot_be_written_leaves_no_rows_mappings_or_files(): void
+    public function test_a_declarative_plan_naming_a_target_its_rollback_cannot_journal_is_refused_at_preview_by_class(): void
     {
         Schema::create('capell_unregistered_widgets', static function (Blueprint $table): void {
             $table->id();
@@ -277,27 +279,27 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
         $png = (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', true);
         Storage::disk('public')->put('voyager/photo.png', $png);
         $media = ['path' => 'voyager/photo.png', 'checksum' => hash('sha256', $png), 'size' => strlen($png)];
-        // The widget is not a registered rollback target, so the global report cannot describe it.
+        // The widget is not a registered rollback target, so no rollback report could describe its rows.
         $contributor = new InPlaceDeclarativeContributor(InPlaceMariaDbFixture::key($role), InPlaceMariaDbFixture::key($permission), $media, InPlaceUnregisteredWidget::class);
         $actorId = InPlaceMariaDbFixture::key($actor);
         $targets = [InPlaceSettingsProperty::class, ImportedRolePermission::class, Media::class, InPlaceUnregisteredWidget::class];
         $settingsBefore = $admin->table('capell_settings')->count();
 
         $filesBefore = Storage::disk('public')->allFiles();
-        $refusal = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId): ?LogicException {
-            $action = resolve(RunDeclarativeVoyagerImportAction::class);
-            $preview = $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets);
+        $refusal = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId): ?ImportRefusedException {
             try {
-                $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets, execute: true, digest: self::text(data_get($preview, 'write_plan_digest')));
-            } catch (LogicException $logicException) {
-                return $logicException;
+                resolve(RunDeclarativeVoyagerImportAction::class)->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets);
+            } catch (ImportRefusedException $importRefusedException) {
+                return $importRefusedException;
             }
 
             return null;
         });
 
-        $this->assertInstanceOf(LogicException::class, $refusal);
-        $this->assertStringContainsString('allowlisted model', $refusal->getMessage());
+        // Refused at preview, before execute could write rows and then fail to sign their rollback provenance.
+        $this->assertInstanceOf(ImportRefusedException::class, $refusal);
+        $this->assertStringContainsString(InPlaceUnregisteredWidget::class, $refusal->getMessage());
+        $this->assertStringContainsString('migration-assistant.rollback_targets', $refusal->getMessage());
         $this->assertSame($settingsBefore, $admin->table('capell_settings')->count());
         $this->assertSame(0, $admin->table($pivotTable)->where('role_id', $role->getKey())->where('permission_id', $permission->getKey())->count());
         $this->assertSame(0, $admin->table($mediaTable)->count());
@@ -308,6 +310,173 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
 
         $this->assertContains('voyager/photo.png', $filesBefore);
         $this->assertSame($filesBefore, Storage::disk('public')->allFiles());
+    }
+
+    public function test_a_declarative_import_whose_rollback_report_cannot_be_written_leaves_no_rows_mappings_or_files(): void
+    {
+        ['admin' => $admin, 'actor' => $actor] = InPlaceMariaDbFixture::create();
+        $environment = InPlaceMariaDbFixture::environment();
+        $role = Role::query()->where('name', 'super_admin')->sole();
+        Permission::findOrCreate('voyager.fixture.declarative');
+        $permission = Permission::query()->where('name', 'voyager.fixture.declarative')->sole();
+        $pivotTable = (new ImportedRolePermission)->getTable();
+        $assignmentTable = (new ImportedRoleAssignment)->getTable();
+        $mediaTable = (new Media)->getTable();
+        foreach ([$pivotTable, $assignmentTable, $mediaTable] as $table) {
+            $admin->statement(sprintf('GRANT INSERT, UPDATE, DELETE ON `%s`.`%s` TO %s', $environment->database, $table, $environment->writerAccountLiteral()));
+        }
+
+        Storage::fake('public');
+        config(['media-library.disk_name' => 'public']);
+        $siteId = InPlaceMariaDbFixture::key(Site::factory()->create());
+        $png = (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', true);
+        Storage::disk('public')->put('voyager/photo.png', $png);
+        $media = ['path' => 'voyager/photo.png', 'checksum' => hash('sha256', $png), 'size' => strlen($png)];
+        $imported = User::factory()->create();
+        $importedId = InPlaceMariaDbFixture::key($imported);
+        $admin->table('capell_settings')->insert(['group' => 'fixture', 'name' => 'tagline', 'locked' => false, 'payload' => '"Migration default"', 'created_at' => now(), 'updated_at' => now()]);
+        $settingBefore = (array) $admin->table('capell_settings')->where('group', 'fixture')->where('name', 'tagline')->sole();
+        $contributor = new InPlaceDeclarativeContributor(
+            InPlaceMariaDbFixture::key($role),
+            InPlaceMariaDbFixture::key($permission),
+            $media,
+            assignment: ['model_type' => $imported->getMorphClass(), 'model_id' => $importedId],
+            adopted: ['id' => (int) $settingBefore['id'], 'before' => ['group' => 'fixture', 'name' => 'tagline', 'locked' => false, 'payload' => '"Migration default"'], 'payload' => '"Imported tagline"'],
+        );
+        $actorId = InPlaceMariaDbFixture::key($actor);
+        $targets = [InPlaceSettingsProperty::class, ImportedRolePermission::class, ImportedRoleAssignment::class, Media::class];
+        $settingsBefore = $admin->table('capell_settings')->count();
+        $filesBefore = Storage::disk('public')->allFiles();
+
+        // Every class is journalled, so preview passes. Execute then writes every row and fails only when it signs the
+        // rollback report: the encrypter keeps the key it was built with, so only the provenance signature misses it.
+        // The whole import must go with that failure.
+        $failure = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId): ?LogicException {
+            $action = resolve(RunDeclarativeVoyagerImportAction::class);
+            $preview = $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets);
+            resolve('encrypter');
+            $key = config('app.key');
+            config(['app.key' => '']);
+            try {
+                $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets, execute: true, digest: self::text(data_get($preview, 'write_plan_digest')));
+            } catch (LogicException $logicException) {
+                return $logicException;
+            } finally {
+                config(['app.key' => $key]);
+            }
+
+            return null;
+        });
+
+        $this->assertInstanceOf(LogicException::class, $failure);
+        $this->assertSame('Rollback provenance requires an application key.', $failure->getMessage());
+        $this->assertSame($settingsBefore, $admin->table('capell_settings')->count());
+        $this->assertSame($settingBefore, (array) $admin->table('capell_settings')->where('id', $settingBefore['id'])->sole());
+        $this->assertSame(0, $admin->table($assignmentTable)->where('model_id', $importedId)->count());
+        $this->assertSame(0, $admin->table($pivotTable)->where('role_id', $role->getKey())->where('permission_id', $permission->getKey())->count());
+        $this->assertSame(0, $admin->table($mediaTable)->count());
+        foreach (['import_source_keys', 'import_sessions', 'import_rollback_reports'] as $table) {
+            $this->assertSame(0, $admin->table(TableName::resolve($table))->count(), $table);
+        }
+
+        $this->assertContains('voyager/photo.png', $filesBefore);
+        $this->assertSame($filesBefore, Storage::disk('public')->allFiles());
+    }
+
+    public function test_a_dedicated_rollback_keeps_imported_role_assignments_for_the_operator_and_restores_adopted_settings(): void
+    {
+        ['admin' => $admin, 'actor' => $actor] = InPlaceMariaDbFixture::create();
+        $environment = InPlaceMariaDbFixture::environment();
+        $role = Role::query()->where('name', 'super_admin')->sole();
+        Permission::findOrCreate('voyager.fixture.declarative');
+        $permission = Permission::query()->where('name', 'voyager.fixture.declarative')->sole();
+        $pivotTable = (new ImportedRolePermission)->getTable();
+        $assignmentTable = (new ImportedRoleAssignment)->getTable();
+        $mediaTable = (new Media)->getTable();
+        foreach ([$pivotTable, $assignmentTable, $mediaTable] as $table) {
+            $admin->statement(sprintf('GRANT INSERT, UPDATE, DELETE ON `%s`.`%s` TO %s', $environment->database, $table, $environment->writerAccountLiteral()));
+        }
+
+        Storage::fake('public');
+        config(['media-library.disk_name' => 'public']);
+        $siteId = InPlaceMariaDbFixture::key(Site::factory()->create());
+        $png = (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', true);
+        Storage::disk('public')->put('voyager/photo.png', $png);
+        $media = ['path' => 'voyager/photo.png', 'checksum' => hash('sha256', $png), 'size' => strlen($png)];
+
+        // A user the import makes a super administrator, and a migration-created setting the import adopts.
+        $imported = User::factory()->create();
+        $importedId = InPlaceMariaDbFixture::key($imported);
+        $admin->table('capell_settings')->insert(['group' => 'fixture', 'name' => 'tagline', 'locked' => false, 'payload' => '"Migration default"', 'created_at' => now(), 'updated_at' => now()]);
+        $settingBefore = (array) $admin->table('capell_settings')->where('group', 'fixture')->where('name', 'tagline')->sole();
+        $settingId = (int) $settingBefore['id'];
+        $contributor = new InPlaceDeclarativeContributor(
+            InPlaceMariaDbFixture::key($role),
+            InPlaceMariaDbFixture::key($permission),
+            $media,
+            assignment: ['model_type' => $imported->getMorphClass(), 'model_id' => $importedId],
+            adopted: ['id' => $settingId, 'before' => ['group' => 'fixture', 'name' => 'tagline', 'locked' => false, 'payload' => '"Migration default"'], 'payload' => '"Imported tagline"'],
+        );
+        $actorId = InPlaceMariaDbFixture::key($actor);
+        $targets = [InPlaceSettingsProperty::class, ImportedRolePermission::class, ImportedRoleAssignment::class, Media::class];
+        $actorAssignments = $admin->table($assignmentTable)->where('model_id', $actorId)->count();
+
+        // One dedicated process pins its writer connection, so the import, rollback and rerun all run inside it.
+        [$executed, $afterImport, $rolledBack, $afterRollback, $again] = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId, $actor, $assignmentTable, $importedId, $settingId): array {
+            $action = resolve(RunDeclarativeVoyagerImportAction::class);
+            $import = static function () use ($action, $contributor, $siteId, $actorId, $targets): array {
+                $preview = $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets);
+
+                return $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets, execute: true, digest: self::text(data_get($preview, 'write_plan_digest')));
+            };
+            $executed = $import();
+            $afterImport = [
+                'assigned' => DB::table($assignmentTable)->where('model_id', $importedId)->count(),
+                'payload' => InPlaceSettingsProperty::query()->whereKey($settingId)->value('payload'),
+            ];
+            $report = ImportRollbackReport::query()->where('uuid', self::text(data_get($executed, 'rollback_reports.global')))->sole();
+            $rolledBack = ExecuteImportRollbackAction::run($report, actor: $actor);
+            $afterRollback = [
+                'assigned' => DB::table($assignmentTable)->where('model_id', $importedId)->count(),
+                'setting' => (array) DB::table('capell_settings')->where('id', $settingId)->sole(),
+                'keys' => DB::table(TableName::resolve('import_source_keys'))->whereIn('entity_type', ['user_role', 'adopted_setting'])->count(),
+            ];
+
+            return [$executed, $afterImport, $rolledBack, $afterRollback, $import()];
+        });
+
+        $this->assertSame(['created' => 1, 'updated' => 0, 'skipped' => 0, 'conflict' => 0, 'failed' => 0], data_get($executed, 'entities.user_role'));
+        $this->assertSame(['created' => 0, 'updated' => 1, 'skipped' => 0, 'conflict' => 0, 'failed' => 0], data_get($executed, 'entities.adopted_setting'));
+        $this->assertSame(['assigned' => 1, 'payload' => '"Imported tagline"'], $afterImport);
+
+        $report = ImportRollbackReport::query()->where('uuid', self::text(data_get($executed, 'rollback_reports.global')))->sole();
+        $types = array_column((array) data_get($report->provenance, 'entries'), 'type');
+        $this->assertContains(RollbackProvenance::ROLE_PAIR, $types);
+        $this->assertContains('setting', $types);
+        $manual = self::text($report->manual_instructions);
+        // The role permission row and the role assignment are left to the operator: a grant made again by hand looks the
+        // same as the imported one. The adopted setting is undone by the rollback.
+        $this->assertStringContainsString($pivotTable, $manual);
+        $this->assertStringContainsString($assignmentTable, $manual);
+        $this->assertStringNotContainsString('tagline', $manual);
+        $this->assertSame(2, data_get($report->summary, 'manual_instructions'));
+
+        $this->assertFalse($rolledBack->rejected);
+        $this->assertSame(['grant_kept'], array_column($rolledBack->skipped, 'reason'));
+        $this->assertSame(1, $rolledBack->restored);
+        $this->assertSame(2, $rolledBack->manualInstructions);
+        // The imported super administrator assignment stays for the operator, and the adopted setting is back to its
+        // migration default, byte for byte, with both source keys removed.
+        $this->assertSame(['assigned' => 1, 'setting' => $settingBefore, 'keys' => 0], $afterRollback);
+        // The actor's own assignment is untouched, and the role permission row the rollback cannot remove is still
+        // there for the manual step it names.
+        $this->assertSame($actorAssignments, $admin->table($assignmentTable)->where('model_id', $actorId)->count());
+        $this->assertSame(1, $admin->table($pivotTable)->where('role_id', $role->getKey())->where('permission_id', $permission->getKey())->count());
+
+        // A rerun after the rollback leaves the kept assignment as it is and imports the setting again instead of refusing
+        // on a mapping left behind.
+        $this->assertSame(1, data_get($again, 'entities.user_role.skipped'));
+        $this->assertSame(1, data_get($again, 'entities.adopted_setting.updated'));
     }
 
     public function test_a_declarative_record_planned_for_another_site_is_refused_before_any_write(): void

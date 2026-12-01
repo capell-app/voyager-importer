@@ -16,6 +16,7 @@ use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Data\SourceKeyImportResult;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
 use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
@@ -28,6 +29,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use LogicException;
 use Throwable;
 
 final class WriteVoyagerPlannedRecordsAction
@@ -204,15 +206,28 @@ final class WriteVoyagerPlannedRecordsAction
         $before = $target->getAttributes();
         $target->forceFill($attributes)->save();
         $saved = $class::on($plan->writerConnection)->whereKey($target->getKey())->firstOrFail();
-        $keys->insert([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $class, 'target_id' => (string) $targetId, 'source_checksum' => $this->checksum($attributes), 'target_checksum' => $this->checksum($saved->getAttributes()), 'created_at' => now(), 'updated_at' => now()]);
+        $mapping = ['target_class' => $class, 'target_id' => (string) $targetId, 'source_checksum' => $this->checksum($attributes), 'target_checksum' => $this->checksum($saved->getAttributes())];
+        $mappingId = $keys->insertGetId([...$identity, 'source_identity' => $source->sourceIdentity, ...$mapping, 'created_at' => now(), 'updated_at' => now()]);
         $resolution = is_array($session->resolution_map) ? $session->resolution_map : [];
         $adopted = is_array($resolution['adopted_settings'] ?? null) ? $resolution['adopted_settings'] : [];
         $adopted[] = ['target_id' => $targetId, 'target_class' => $class, 'before_image' => $before, 'before_sha256' => $this->checksum($before)];
         $resolution['adopted_settings'] = $adopted;
         $session->forceFill(['resolution_map' => $resolution])->save();
-        // The rollback executor cannot both restore an adopted row and remove the mapping this adoption created, so the
-        // report names it for manual restoration from the before image kept in the session's adopted settings.
-        $journal?->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_adopted_setting', ['class' => $class, 'id' => (string) $targetId]));
+        if (! $journal instanceof VoyagerDeclarativeRollbackJournal) {
+            return 'updated';
+        }
+
+        if ($this->journallable($saved)) {
+            // Journalled as an update with no earlier checksums: the rollback restores the row from its before image and
+            // removes the source key this adoption created, so a re-import adopts the restored default again.
+            $journal->recordChange($scope, new DatabaseRollbackChange($saved, $before, new SourceKeyImportResult('updated', $targetId, $before, ['id' => (int) $mappingId, ...$mapping, 'previous_source_checksum' => null, 'previous_target_checksum' => null])));
+        } else {
+            // A row written without timestamps cannot be signed into the report, so it is named for manual restoration
+            // from the before image kept in the session's adopted settings, rather than failing the whole import.
+            // It names no row: restoring the before image and deleting the source key cannot be read from the row alone,
+            // so the step counts until the report is reviewed.
+            $journal->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_adopted_setting', ['class' => $class, 'id' => (string) $targetId]));
+        }
 
         return 'updated';
     }
@@ -381,6 +396,7 @@ final class WriteVoyagerPlannedRecordsAction
             throw new ImportRefusedException('A previously imported permission pivot changed.');
         }
 
+        $pair = $record->targetClass === ImportedRoleAssignment::class ? $this->rolePair($attributes) : null;
         $exists = $db->table($table)->where($attributes)->exists();
         if ($mapping !== null && ! $exists) {
             throw new ImportRefusedException('A previously imported permission pivot was removed.');
@@ -388,16 +404,63 @@ final class WriteVoyagerPlannedRecordsAction
 
         if (! $exists) {
             $db->table($table)->insert($attributes);
-            // In-place rollback reports cannot journal permission pivots, so each inserted row is listed for manual removal.
             $journal?->markPermissionsChanged();
-            $journal?->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_pivot', ['table' => $table, 'row' => json_encode($attributes, JSON_THROW_ON_ERROR)]));
         }
 
-        if ($mapping === null) {
-            $keys->insert([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $record->targetClass, 'target_id' => json_encode($attributes, JSON_THROW_ON_ERROR), 'source_checksum' => $checksum, 'target_checksum' => $checksum, 'created_at' => now(), 'updated_at' => now()]);
+        $mappingId = null;
+        $targetId = json_encode($attributes, JSON_THROW_ON_ERROR);
+        // A row that was already there, by hand or kept by a rollback, gets no source key: the import did not make it,
+        // so no rollback could remove the key, and a later import would refuse once the row was removed by hand.
+        if ($mapping === null && ! $exists) {
+            $mappingId = $keys->insertGetId([...$identity, 'source_identity' => $source->sourceIdentity, 'target_class' => $record->targetClass, 'target_id' => $targetId, 'source_checksum' => $checksum, 'target_checksum' => $checksum, 'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        if (! $exists && $journal instanceof VoyagerDeclarativeRollbackJournal) {
+            if ($pair !== null) {
+                // Journalled as a role pair with the source key it created; the rollback removes the key and lists the grant.
+                $journal->recordRolePair($scope, [...$pair, 'mapping' => ['id' => (int) $mappingId, 'target_class' => $record->targetClass, 'target_id' => $targetId, 'source_checksum' => $checksum, 'target_checksum' => $checksum, 'previous_source_checksum' => null, 'previous_target_checksum' => null]]);
+            } else {
+                // Role permission rows have no rollback journal type, so each inserted row is listed for manual removal. It
+                // names no row: the step also deletes the source key, which the row's absence alone does not show.
+                $journal->recordManual($scope, (string) __('capell-voyager-importer::commands.rollback_manual_pivot', ['table' => $table, 'row' => $targetId]));
+            }
         }
 
         return $exists ? 'skipped' : 'created';
+    }
+
+    /** Whether the rollback report can sign this settings row: it needs both of its timestamps. */
+    private function journallable(Model $saved): bool
+    {
+        try {
+            RollbackProvenance::entryFor($saved, 'setting');
+        } catch (LogicException) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes  the assignment row to insert
+     * @return array{role_id: int|string, model_type: string, model_id: int|string, team_id: int|string|null}
+     */
+    private function rolePair(array $attributes): array
+    {
+        $columns = RollbackProvenance::rolePairColumns();
+        $roleId = $attributes[$columns['role']] ?? null;
+        $modelType = $attributes['model_type'] ?? null;
+        $modelId = $attributes[$columns['model']] ?? null;
+        $teamId = $columns['team'] === null ? null : ($attributes[$columns['team']] ?? null);
+        // With teams on, an assignment that leaves its team out is stored under the column's default team, so the
+        // rollback would look for a different row than the one the import wrote and leave that one in place.
+        if ((! is_int($roleId) && ! is_string($roleId)) || ! is_string($modelType) || $modelType === '' || (! is_int($modelId) && ! is_string($modelId)) || ($teamId !== null && ! is_int($teamId) && ! is_string($teamId))
+            || ($columns['team'] !== null && ! array_key_exists($columns['team'], $attributes))
+            || array_diff(array_keys($attributes), array_filter([$columns['role'], 'model_type', $columns['model'], $columns['team']])) !== []) {
+            throw new ImportRefusedException('A declared role assignment must name exactly its role, model type, model and team.');
+        }
+
+        return ['role_id' => $roleId, 'model_type' => $modelType, 'model_id' => $modelId, 'team_id' => $teamId];
     }
 
     /** @param class-string<Model> $class */

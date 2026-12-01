@@ -54,6 +54,43 @@ function reviewFourSite(): Site
     return $site;
 }
 
+it('names a permission granted to an existing role by its destination keys, so the rollback recounts it', function (): void {
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('roles')->insert(['id' => 7, 'name' => 'fixture-existing']);
+    $source->table('permissions')->insert([['id' => 31, 'key' => 'browse_pages'], ['id' => 32, 'key' => 'edit_pages']]);
+    $source->table('permission_role')->insert([['role_id' => 7, 'permission_id' => 31], ['role_id' => 7, 'permission_id' => 32]]);
+    $actor = User::factory()->create();
+    $actor->assignRole(Role::findOrCreate('super_admin'));
+    $actor->givePermissionTo(Permission::findOrCreate(MigrationAssistantPermission::ImportSessionRollback->value));
+    Gate::before(static fn (): bool => true);
+    $import = static function () use ($actor): ImportSession {
+        $exit = Artisan::call('voyager-importer:import', reviewFourOptions(['--only' => 'roles', '--actor-id' => (string) $actor->id]));
+        $output = Artisan::output();
+        expect($exit)->toBe(0, $output);
+
+        return ImportSession::query()->where('uuid', VoyagerTestValues::sessionUuid(json_decode($output, true, flags: JSON_THROW_ON_ERROR)))->firstOrFail();
+    };
+    $import();
+    $role = Role::findByName('fixture-existing');
+    $browse = Permission::findByName('browse_pages');
+    $edit = Permission::findByName('edit_pages');
+    // Re-importing into the role the first run created grants both permissions again; the rollback of that run keeps
+    // the role, so each grant is left for manual removal.
+    $role->revokePermissionTo([$browse, $edit]);
+    $report = $import()->rollbackReports()->firstOrFail();
+    // The destination keys, never the source identities 7, 31 and 32.
+    expect(data_get($report->provenance, 'manual'))->toEqualCanonicalizing([
+        ['table' => 'role_has_permissions', 'row' => ['role_id' => $role->getKey(), 'permission_id' => $browse->getKey()]],
+        ['table' => 'role_has_permissions', 'row' => ['role_id' => $role->getKey(), 'permission_id' => $edit->getKey()]],
+    ]);
+
+    // Revoked by hand after the import, so only the other grant still needs a manual step.
+    $role->revokePermissionTo($edit);
+    $rollback = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
+
+    expect($rollback->rejected)->toBeFalse()->and($rollback->manualInstructions)->toBe(1);
+});
+
 it('drops a user avatar the destination cannot store and reports it as unmapped', function (): void {
     expect(Schema::hasColumn('users', 'avatar'))->toBeFalse();
     $source = VoyagerFixture::load('1.8.0');

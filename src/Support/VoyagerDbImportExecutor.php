@@ -127,6 +127,12 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 $userRoleIds = [];
                 $existingRoles = [];
                 $manualAssignments = [];
+                $permissionTable = config('permission.table_names.role_has_permissions');
+                $permissionTable = is_string($permissionTable) && $permissionTable !== '' ? $permissionTable : 'role_has_permissions';
+                $roleKey = config('permission.column_names.role_pivot_key');
+                $roleKey = is_string($roleKey) && $roleKey !== '' ? $roleKey : 'role_id';
+                $permissionKey = config('permission.column_names.permission_pivot_key');
+                $permissionKey = is_string($permissionKey) && $permissionKey !== '' ? $permissionKey : 'permission_id';
                 $rolePairs = [];
                 $adminMenusExcluded = 0;
                 $unmappedFields = [];
@@ -349,7 +355,14 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                                     if (! $role->hasPermissionTo($permission)) {
                                         $role->givePermissionTo($permission);
                                         if ($existingRoles[(string) $roleId]) {
-                                            $manualAssignments[] = 'Role ' . $role->name . ': permission ' . $permission->name;
+                                            // Outstanding while the role still holds the permission row the import added.
+                                            // The target keys, not the source identities, so the rollback can recount the row.
+                                            $targetRole = $role->getKey();
+                                            $targetPermission = $permission->getKey();
+                                            $instruction = 'Role ' . $role->name . ': permission ' . $permission->name;
+                                            $manualAssignments[] = is_scalar($targetRole) && is_scalar($targetPermission)
+                                                ? ['instruction' => $instruction, 'table' => $permissionTable, 'row' => [$roleKey => $targetRole, $permissionKey => $targetPermission]]
+                                                : $instruction;
                                         }
                                     }
                                 }
@@ -543,10 +556,7 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 }
 
                 if ($changes !== [] || $manualAssignments !== [] || $rolePairs !== []) {
-                    $report = CreateDatabaseRollbackReportAction::run($session, $changes, $rolePairs);
-                    if ($manualAssignments !== []) {
-                        $report->forceFill(['manual_instructions' => $report->manual_instructions . "\nNot automatically restorable:\n" . implode("\n", $manualAssignments)])->save();
-                    }
+                    CreateDatabaseRollbackReportAction::run($session, $changes, $rolePairs, $manualAssignments);
                 }
 
                 $warnings = resolve(ResolveVoyagerPackageSkipsAction::class)->warnings($packageSkips);

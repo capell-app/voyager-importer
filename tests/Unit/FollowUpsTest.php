@@ -146,7 +146,7 @@ it('leaves execution refused when a legacy key matches no source row, until it i
         ->and(DB::table('import_source_keys')->count())->toBe(0);
 });
 
-it('journals role assignments so a rollback removes exactly the pairs the import created', function (): void {
+it('journals role assignments so a rollback leaves none on the users and roles it removes', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->table('roles')->insert([['id' => 1, 'name' => 'seven-editor'], ['id' => 2, 'name' => 'seven-writer']]);
     $source->table('users')->insert(['id' => 1, 'name' => 'U1', 'email' => 'seven-1@example.test', 'password' => 'synthetic']);
@@ -162,7 +162,10 @@ it('journals role assignments so a rollback removes exactly the pairs the import
         ->and($imported->roles()->count())->toBe(2);
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
 
+    // The grants are never deleted as grants, but the user and roles they connect were created by the import and go
+    // with the rollback, and a grant left on them could pass a privilege to whatever reuses their keys.
     expect($result->rejected)->toBeFalse()->and($result->skipped)->toBe([])
+        ->and($result->manualInstructions)->toBe(0)
         ->and(DB::table('model_has_roles')->where('model_id', $imported->id)->count())->toBe(0)
         ->and(Role::query()->whereIn('name', ['seven-editor', 'seven-writer'])->count())->toBe(0)
         ->and($actor->fresh()?->hasRole('super_admin'))->toBeTrue();
@@ -379,16 +382,17 @@ it('refuses to journal a role assignment when permission teams are on and the te
         ->toThrow(ImportRefusedException::class, 'team key');
 });
 
-it('requires the migration-assistant release that journals role pairs', function (): void {
+it('requires the migration-assistant release that journals in-place role pairs and adopted settings', function (): void {
     $root = dirname(__DIR__, 3);
     $required = data_get(capell_json_file_array($root . '/voyager-importer/composer.json'), 'require.capell-app/migration-assistant');
 
-    // 1.0.50 is the last migration-assistant release before role-pair rollback journalling; the release planner
-    // publishes it next as a patch, so the floor is that patch, not capell.json's declared version.
+    // 1.0.55 is the last migration-assistant release before in-place rollback reports journalled role pairs with
+    // their source keys and adopted settings; the release planner publishes it next as a patch, so the floor is that
+    // patch, not capell.json's declared version. An older release refuses in-place role pairs when signing the report.
     throw_unless(is_string($required), RuntimeException::class, 'voyager-importer must require capell-app/migration-assistant.');
 
-    expect(Semver::satisfies('1.0.50', $required))->toBeFalse()
-        ->and(Semver::satisfies('1.0.51', $required))->toBeTrue();
+    expect(Semver::satisfies('1.0.55', $required))->toBeFalse()
+        ->and(Semver::satisfies('1.0.56', $required))->toBeTrue();
 });
 
 it('reports a re-keyed collision on its own and fails, instead of counting it as forgotten', function (): void {

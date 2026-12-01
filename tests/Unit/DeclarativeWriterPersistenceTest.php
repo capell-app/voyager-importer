@@ -15,6 +15,7 @@ use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\VoyagerImporter\Actions\WriteVoyagerPlannedRecordsAction;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
+use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
 use Capell\VoyagerImporter\Models\ImportedRolePermission;
 use Capell\VoyagerImporter\Support\ConfiguredVoyagerSettingsProperty;
 use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
@@ -53,7 +54,7 @@ function declarativeWriterFixture(): array
         'connection' => null,
     ]]);
     $connection = DB::getDefaultConnection();
-    $classes = [ImportedRolePermission::class, ConfiguredVoyagerSettingsProperty::class];
+    $classes = [ImportedRolePermission::class, ImportedRoleAssignment::class, ConfiguredVoyagerSettingsProperty::class];
     $targets = [];
     foreach ($classes as $class) {
         $targets[$class] = DB::connection()->getTablePrefix() . (new $class)->getTable();
@@ -107,7 +108,47 @@ it('persists a composite permission pivot once and refuses to resurrect a remove
         ->and(DB::table((new ImportedRolePermission)->getTable())->where($attributes)->count())->toBe(0);
 });
 
-it('adopts only the declared settings default without inserting a duplicate natural key', function (): void {
+it('records no source key for a role assignment that was already there, so removing it by hand never blocks a later import', function (): void {
+    [$source, $session] = declarativeWriterFixture();
+    $role = Role::findOrCreate('declarative_staff', 'web');
+    $attributes = ['role_id' => $role->id, 'model_type' => 'declarative-user', 'model_id' => 41];
+    $table = (new ImportedRoleAssignment)->getTable();
+    // Kept by an earlier rollback, or granted by hand: identical to the row the import would write.
+    DB::table($table)->insert($attributes);
+    $record = new VoyagerPlannedRecord('user_role', ['role', 3, 'user', 41], ImportedRoleAssignment::class, $attributes, pivot: true);
+    $writer = new WriteVoyagerPlannedRecordsAction;
+    $journal = new VoyagerDeclarativeRollbackJournal;
+
+    expect($writer->handle($source, [$record], ['global' => $session], $journal)['user_role']['skipped'])->toBe(1)
+        ->and($journal->rolePairs('global'))->toBe([])
+        ->and(DB::table(TableName::resolve('import_source_keys'))->count())->toBe(0);
+
+    // The operator removes the grant; the next import grants it again and journals it, instead of refusing on a key.
+    DB::table($table)->where($attributes)->delete();
+    $again = new VoyagerDeclarativeRollbackJournal;
+    expect($writer->handle($source, [$record], ['global' => $session], $again)['user_role']['created'])->toBe(1)
+        ->and($again->rolePairs('global'))->toHaveCount(1)
+        ->and(DB::table($table)->where($attributes)->count())->toBe(1);
+});
+
+it('journals an adopted setting for rollback with its before image and the source key the adoption created', function (): void {
+    [$source, $session] = declarativeWriterFixture();
+    $before = ['group' => 'site', 'name' => 'notice_message', 'locked' => false, 'payload' => '""'];
+    $id = DB::table('declarative_settings')->insertGetId([...$before, 'created_at' => now()->subDay(), 'updated_at' => now()->subDay()]);
+    $record = new VoyagerPlannedRecord('setting', 7, ConfiguredVoyagerSettingsProperty::class, array_replace($before, ['payload' => '"Imported notice"']), existingId: $id, adoptBefore: $before);
+    $rollback = new VoyagerDeclarativeRollbackJournal;
+
+    expect((new WriteVoyagerPlannedRecordsAction)->handle($source, [$record], ['global' => $session], $rollback)['setting']['updated'])->toBe(1);
+    $change = $rollback->changes('global')[0] ?? null;
+    $key = DB::table(TableName::resolve('import_source_keys'))->sole();
+    // No earlier checksums mark the source key as the adoption's own, which the rollback removes after restoring the row.
+    expect($rollback->manual('global'))->toBe([])
+        ->and($change?->beforeImage['payload'] ?? null)->toBe('""')
+        ->and($change?->source?->outcome)->toBe('updated')
+        ->and($change?->source?->mapping)->toBe(['id' => $key->id, 'target_class' => ConfiguredVoyagerSettingsProperty::class, 'target_id' => (string) $id, 'source_checksum' => $key->source_checksum, 'target_checksum' => $key->target_checksum, 'previous_source_checksum' => null, 'previous_target_checksum' => null]);
+});
+
+it('adopts only the declared settings default without inserting a duplicate natural key, naming an unsignable row for manual restoration', function (): void {
     [$source, $session] = declarativeWriterFixture();
     $before = ['group' => 'site', 'name' => 'notice_message', 'locked' => false, 'payload' => '""'];
     $id = DB::table('declarative_settings')->insertGetId($before);
@@ -138,6 +179,23 @@ it('refuses an edited setting before adoption and leaves its value and provenanc
         ->and(DB::table('declarative_settings')->where('id', $id)->value('payload'))->toBe('"Editor value"')
         ->and(DB::table(TableName::resolve('import_source_keys'))->count())->toBe(0)
         ->and($session->refresh()->resolution_map)->toBe([]);
+});
+
+it('refuses a role assignment that leaves out its team when permission teams are on, before writing it', function (): void {
+    [$source, $session] = declarativeWriterFixture();
+    config(['permission.teams' => true, 'permission.column_names.team_foreign_key' => 'team_id']);
+    $role = Role::findOrCreate('declarative_staff', 'web');
+    $attributes = ['role_id' => $role->getKey(), 'model_type' => 'user', 'model_id' => 7];
+    $record = new VoyagerPlannedRecord('user_role', [7, 'declarative_staff'], ImportedRoleAssignment::class, $attributes, pivot: true);
+    $journal = new VoyagerDeclarativeRollbackJournal;
+
+    // Written without its team, the row would land under the default team while the journal named no team, so the
+    // rollback would miss it and leave the imported role in place.
+    expect(fn (): array => (new WriteVoyagerPlannedRecordsAction)->handle($source, [$record], ['global' => $session], $journal))
+        ->toThrow(ImportRefusedException::class, 'must name exactly its role, model type, model and team')
+        ->and(DB::table((new ImportedRoleAssignment)->getTable())->where('model_id', 7)->count())->toBe(0)
+        ->and(DB::table(TableName::resolve('import_source_keys'))->count())->toBe(0)
+        ->and($journal->rolePairs('global'))->toBe([]);
 });
 
 it('refuses undeclared target attributes before persisting a permission grant', function (): void {

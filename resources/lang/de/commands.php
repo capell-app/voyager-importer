@@ -3,16 +3,16 @@
 declare(strict_types=1);
 
 return [
-    'in_place_scope' => 'Die direkte Übernahme wird derzeit nur für Einstellungen unter MariaDB 10.11 mit geprüften eingeschränkten Profilen unterstützt. Benutzer und Mitwirkende werden weiterhin nicht unterstützt.',
+    'in_place_scope' => 'Die direkte Übernahme wird derzeit nur für Einstellungen unter MariaDB 10.11 oder 11.8 mit geprüften eingeschränkten Profilen unterstützt. Benutzer und Mitwirkende werden weiterhin nicht unterstützt.',
     'import' => 'Vorschau einer Voyager-Datenbankmigration anzeigen.',
     'confirm_execute' => 'Diesen Voyager-Import ausführen?',
     'production_force_required' => 'Importe in der Produktivumgebung und nicht interaktive Importe erfordern --force.',
     'execution_completed' => 'Importsitzung :session abgeschlossen.',
     'quiet_translations' => 'Übersetzungen wurden gespeichert, ohne die Eloquent-Übersetzungs-Listener des Hosts auszuführen.',
     'quiet_activity_log' => 'Für still importierte Benutzer oder Übersetzungen werden keine Aktivitätsprotokolleinträge geschrieben.',
-    'rollback_manual_heading' => 'Nicht automatisch wiederherstellbar. Machen Sie diese Änderungen manuell rückgängig und führen Sie anschließend `php artisan permission:cache-reset` auf der Website aus:',
-    'rollback_manual_pivot' => 'Entfernen Sie die Berechtigungszeile :row aus :table und löschen Sie den zugehörigen Import-Quellschlüssel. Führen Sie anschließend `php artisan permission:cache-reset` auf der Website aus.',
-    'rollback_manual_adopted_setting' => 'Stellen Sie die Einstellung :class #:id aus dem Vorher-Abbild wieder her, das in den übernommenen Einstellungen dieser Sitzung gespeichert ist, und löschen Sie anschließend den zugehörigen Import-Quellschlüssel.',
+    'rollback_manual_pivot' => 'Der Rollback lässt die Rollen-Berechtigungszeile :row in :table bestehen. Entfernen Sie sie, löschen Sie den zugehörigen Import-Quellschlüssel und führen Sie anschließend `php artisan permission:cache-reset` auf der Website aus.',
+    'rollback_manual_adopted_setting' => 'Stellen Sie die Einstellung :class #:id aus dem Vorher-Abbild wieder her, das in den übernommenen Einstellungen dieser Sitzung gespeichert ist, und löschen Sie anschließend den zugehörigen Import-Quellschlüssel. Der Rollback kann diese Zeile nicht signieren, weil sie keine Zeitstempel hat.',
+    'unjournalled_target' => 'Der Plan schreibt :class, das kein registriertes Rollback-Ziel ist, daher könnte kein Rollback seine Zeilen rückgängig machen. Es wurde nichts geschrieben. Registrieren Sie die Klasse in migration-assistant.rollback_targets oder lassen Sie sie aus dem Plan weg.',
     'permission_cache_reset' => 'Berechtigungszeilen wurden geändert. Führen Sie `php artisan permission:cache-reset` auf der Website aus, damit der Berechtigungs-Cache sie enthält.',
     'skipped_without_package' => 'Voyager-Einträge vom Typ :entity wurden übersprungen, weil :package nicht installiert und aktiviert ist. Installieren Sie das Paket und führen Sie den Import erneut aus, um diese Einträge zu übernehmen.',
     'inventory_default_connection' => 'Es wurde kein --connection angegeben, daher beschreibt dieser Bericht die eigene Datenbank der Anwendung. Übergeben Sie --connection mit dem Namen der Verbindung, die auf die wiederhergestellte Voyager-Datenbank verweist.',

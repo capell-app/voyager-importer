@@ -82,7 +82,7 @@ final readonly class InPlaceMariaDbEnvironment
 
     public static function skipReason(): string
     {
-        return 'The in-place MariaDB suite needs a disposable MariaDB 10.11. Run `composer test:voyager-importer:mariadb`, or provision with scripts/voyager-inplace-mariadb.sh and export CAPELL_TEST_INPLACE_MARIADB_{ADMIN,READER,WRITER,INSPECTOR}_PASSWORD.';
+        return 'The in-place MariaDB suite needs a disposable MariaDB 10.11 or 11.8. Run `composer test:voyager-importer:mariadb`, or provision with scripts/voyager-inplace-mariadb.sh and export CAPELL_TEST_INPLACE_MARIADB_{ADMIN,READER,WRITER,INSPECTOR}_PASSWORD.';
     }
 
     public function account(string $username): string

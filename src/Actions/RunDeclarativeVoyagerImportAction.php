@@ -14,8 +14,12 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
+use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Capell\VoyagerImporter\Bridges\VoyagerHtmlCacheBridge;
 use Capell\VoyagerImporter\Contracts\VoyagerDeclarativeImportContributor;
+use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
+use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
+use Capell\VoyagerImporter\Models\ImportedRolePermission;
 use Capell\VoyagerImporter\Support\VoyagerDeclarativeRollbackJournal;
 use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
 use Illuminate\Database\Eloquent\Model;
@@ -60,6 +64,7 @@ final class RunDeclarativeVoyagerImportAction
         $planned = [];
         foreach ($records as $record) {
             $plan->assertTargetClass($record->targetClass);
+            $this->assertJournalled($record);
             $planned[$record->entity] = ($planned[$record->entity] ?? 0) + 1;
         }
 
@@ -92,7 +97,7 @@ final class RunDeclarativeVoyagerImportAction
                 $counts = resolve(WriteVoyagerPlannedRecordsAction::class)->handle($source, $locked, $sessions, $rollback);
                 $reports = [];
                 foreach ($sessions as $scope => $session) {
-                    $session->forceFill(['status' => ImportSessionStatus::Completed, 'executed_at' => now(), 'result_summary' => ['entities' => $counts, 'changed_records' => count($rollback->changes($scope)) + count($rollback->manual($scope))]])->save();
+                    $session->forceFill(['status' => ImportSessionStatus::Completed, 'executed_at' => now(), 'result_summary' => ['entities' => $counts, 'changed_records' => count($rollback->changes($scope)) + count($rollback->rolePairs($scope)) + count($rollback->manual($scope))]])->save();
                     $reports[$scope] = $this->rollbackReport($session, $rollback, $scope);
                 }
 
@@ -117,6 +122,7 @@ final class RunDeclarativeVoyagerImportAction
             resolve(PermissionRegistrar::class)->forgetCachedPermissions();
             $warnings[] = (string) __('capell-voyager-importer::commands.permission_cache_reset');
         }
+
         foreach ($sessions as $session) {
             resolve(InvalidateImportedVoyagerCachesAction::class)->handle($session);
         }
@@ -124,21 +130,33 @@ final class RunDeclarativeVoyagerImportAction
         return [...$result, 'warnings' => $warnings, 'recovered_media_files' => $recovered['removed']];
     }
 
-    /** Writes the session's rollback report; changes the executor cannot restore are listed as manual instructions. */
+    /** Writes the session's rollback report; changes the executor cannot restore are listed and counted as manual instructions. */
     private function rollbackReport(ImportSession $session, VoyagerDeclarativeRollbackJournal $rollback, string $scope): ?string
     {
         $changes = $rollback->changes($scope);
+        $rolePairs = $rollback->rolePairs($scope);
         $manual = $rollback->manual($scope);
-        if ($changes === [] && $manual === []) {
+        if ($changes === [] && $rolePairs === [] && $manual === []) {
             return null;
         }
 
-        $report = CreateDatabaseRollbackReportAction::run($session, $changes);
-        if ($manual !== []) {
-            $report->forceFill(['manual_instructions' => $report->manual_instructions . "\n" . __('capell-voyager-importer::commands.rollback_manual_heading') . "\n" . implode("\n", $manual)])->save();
-        }
+        return CreateDatabaseRollbackReportAction::run($session, $changes, $rolePairs, $manual)->uuid;
+    }
 
-        return $report->uuid;
+    /**
+     * Refuses, before anything is written, a record whose rows the rollback report could not journal. Without this, execute
+     * writes the rows and only fails when it signs the report, after the work it cannot undo is done.
+     */
+    private function assertJournalled(VoyagerPlannedRecord $record): void
+    {
+        $journalled = match (true) {
+            $record->pivot && $record->existingId === null && $record->mediaPath === null => in_array($record->targetClass, [ImportedRoleAssignment::class, ImportedRolePermission::class], true),
+            $record->adoptBefore === null && $record->existingId !== null => true,
+            default => RollbackProvenance::canJournalPlannedClass($record->targetClass),
+        };
+        if (! $journalled) {
+            throw new ImportRefusedException((string) __('capell-voyager-importer::commands.unjournalled_target', ['class' => $record->targetClass]));
+        }
     }
 
     /** @param list<string> $tables */

@@ -7,6 +7,7 @@ namespace Capell\VoyagerImporter\Tests\Fixtures;
 use Capell\Core\Models\Media;
 use Capell\VoyagerImporter\Contracts\VoyagerDeclarativeImportContributor;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
+use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
 use Capell\VoyagerImporter\Models\ImportedRolePermission;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -20,8 +21,10 @@ final readonly class InPlaceDeclarativeContributor implements VoyagerDeclarative
      * @param  class-string<Model>|null  $unregisteredClass  also plans one record of this class when given
      * @param  int|null  $mediaSiteId  plans the media record for this site instead of the run site when given
      * @param  list<array{path: string, checksum: string, size: int}>  $extraMedia  further site media files to plan
+     * @param  array{model_type: string, model_id: int}|null  $assignment  also plans assigning the role to this model when given
+     * @param  array{id: int, before: array{group: string, name: string, locked: bool, payload: string}, payload: string}|null  $adopted  also plans adopting this migration-created setting when given
      */
-    public function __construct(private int $roleId, private int $permissionId, private array $media, private ?string $unregisteredClass = null, private ?int $mediaSiteId = null, private array $extraMedia = []) {}
+    public function __construct(private int $roleId, private int $permissionId, private array $media, private ?string $unregisteredClass = null, private ?int $mediaSiteId = null, private array $extraMedia = [], private ?array $assignment = null, private ?array $adopted = null) {}
 
     /** @return list<string> */
     #[Override]
@@ -41,6 +44,15 @@ final readonly class InPlaceDeclarativeContributor implements VoyagerDeclarative
         }
 
         $records[] = new VoyagerPlannedRecord('role_permission', ['role', $this->roleId, 'permission', $this->permissionId], ImportedRolePermission::class, ['role_id' => $this->roleId, 'permission_id' => $this->permissionId], pivot: true);
+
+        if ($this->assignment !== null) {
+            $records[] = new VoyagerPlannedRecord('user_role', ['role', $this->roleId, 'user', $this->assignment['model_id']], ImportedRoleAssignment::class, ['role_id' => $this->roleId, 'model_type' => $this->assignment['model_type'], 'model_id' => $this->assignment['model_id']], pivot: true);
+        }
+
+        if ($this->adopted !== null) {
+            $before = $this->adopted['before'];
+            $records[] = new VoyagerPlannedRecord('adopted_setting', $before['group'] . '.' . $before['name'], InPlaceSettingsProperty::class, ['payload' => $this->adopted['payload']], existingId: $this->adopted['id'], adoptBefore: $before);
+        }
 
         $records[] = new VoyagerPlannedRecord('media', $this->media['path'], Media::class, ['checksum' => $this->media['checksum'], 'size' => $this->media['size'], 'name' => 'Fixture photo'], siteId: $this->mediaSiteId ?? $siteId, mediaPath: $this->media['path']);
 

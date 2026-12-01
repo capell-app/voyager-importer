@@ -10,6 +10,7 @@ use Capell\MigrationAssistant\Actions\InstallMigrationAssistantPermissionsAction
 use Capell\MigrationAssistant\Data\RollbackExecutionResultData;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
+use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
 use Capell\MigrationAssistant\Support\SafeFailureCause;
 use Capell\Tests\Fixtures\Models\User;
 use Closure;
@@ -50,7 +51,7 @@ final class InPlaceMariaDbFixture
         expect($admin->getDriverName())->toBeIn(['mysql', 'mariadb'])
             ->and($admin->getDatabaseName())->toBe($environment->database);
         $server = $admin->selectOne('SELECT VERSION() AS version');
-        expect(data_get($server, 'version'))->toStartWith('10.11.')->toContain('MariaDB');
+        expect(InPlaceMariaDbSeries::fromVersion(data_get($server, 'version')))->not->toBeNull();
         $admin->table('settings')->insert(['id' => 1, 'key' => 'fixture.site_name', 'value' => 'Synthetic same-database fixture', 'type' => 'text', 'group' => 'fixture']);
         // Installation belongs to the parent fixture; the ordinary child receives permission SELECT only.
         InstallMigrationAssistantPermissionsAction::run();

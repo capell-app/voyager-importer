@@ -149,6 +149,22 @@ final class InPlaceMariaDbExecutionTest extends InPlaceMariaDbTestCase
         }
     }
 
+    public function test_refuses_a_cascade_from_another_schema_into_a_destination_table_before_execution_writes(): void
+    {
+        // Only the inspector's global SELECT can see a child table in another schema; if a MariaDB series hid it, the cascade would be missed.
+        ['writer' => $writer, 'admin' => $admin, 'actor' => $actor] = InPlaceMariaDbFixture::create();
+        $preview = InPlaceMariaDbFixture::preview(InPlaceMariaDbFixture::key($actor));
+        $other = '`' . InPlaceMariaDbFixture::environment()->otherDatabase . '`';
+        $admin->statement('CREATE TABLE ' . $other . '.inplace_foreign_child (id INT PRIMARY KEY, setting_id BIGINT UNSIGNED NULL, CONSTRAINT inplace_foreign_cascade FOREIGN KEY (setting_id) REFERENCES `' . $admin->getDatabaseName() . '`.capell_settings(id) ON DELETE CASCADE) ENGINE=InnoDB');
+        try {
+            expect(InPlaceMariaDbFixture::refuse(InPlaceMariaDbFixture::executeOptions(InPlaceMariaDbFixture::key($actor), $preview['write_plan_digest']), 'protected_cascade'))->toBe(1)
+                ->and($writer->table('capell_import_sessions')->count())->toBe(0)
+                ->and($writer->table('capell_settings')->count())->toBe(0);
+        } finally {
+            $admin->statement('DROP TABLE ' . $other . '.inplace_foreign_child');
+        }
+    }
+
     public function test_refuses_rollback_target_configuration_drift_without_deleting_either_physical_setting_table(): void
     {
         ['source' => $source, 'writer' => $writer, 'actor' => $actor] = InPlaceMariaDbFixture::create();

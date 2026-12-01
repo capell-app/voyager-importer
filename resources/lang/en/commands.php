@@ -3,16 +3,16 @@
 declare(strict_types=1);
 
 return [
-    'in_place_scope' => 'In-place support is currently limited to settings on MariaDB 10.11 with verified restricted profiles. Users and contributors remain unsupported.',
+    'in_place_scope' => 'In-place support is currently limited to settings on MariaDB 10.11 or 11.8 with verified restricted profiles. Users and contributors remain unsupported.',
     'import' => 'Preview a Voyager database migration.',
     'confirm_execute' => 'Execute this Voyager import?',
     'production_force_required' => 'Production and non-interactive imports require --force.',
     'execution_completed' => 'Import session :session completed.',
     'quiet_translations' => 'Translations were saved without running host Eloquent translation listeners.',
     'quiet_activity_log' => 'Activity-log entries are not written for quietly imported users or translations.',
-    'rollback_manual_heading' => 'Not automatically restorable. Undo these changes by hand, then run `php artisan permission:cache-reset` on the site:',
-    'rollback_manual_pivot' => 'Remove the permission row :row from :table and delete its import source key, then run `php artisan permission:cache-reset` on the site.',
-    'rollback_manual_adopted_setting' => "Restore setting :class #:id from the before image saved in this session's adopted settings, then delete its import source key.",
+    'rollback_manual_pivot' => 'The rollback leaves the role permission row :row in :table. Remove it and delete its import source key, then run `php artisan permission:cache-reset` on the site.',
+    'rollback_manual_adopted_setting' => "Restore setting :class #:id from the before image saved in this session's adopted settings, then delete its import source key. The rollback cannot sign this row because it has no timestamps.",
+    'unjournalled_target' => 'The plan writes :class, which is not a registered rollback target, so no rollback could undo its rows. Nothing was written. Register the class in migration-assistant.rollback_targets, or leave it out of the plan.',
     'permission_cache_reset' => 'Permission rows changed. Run `php artisan permission:cache-reset` on the site so its cached permissions include them.',
     'skipped_without_package' => 'Voyager :entity were skipped because :package is not installed and enabled. Install it, then run the import again to bring them across.',
     'inventory_default_connection' => "No --connection was given, so this report describes the application's own database. Pass --connection with the name of the connection that points at the restored Voyager database.",
