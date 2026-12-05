@@ -33,12 +33,12 @@ A typed contributor contract provides a place to describe host-specific mappings
 
 ## Screens And Workflow
 
-![Completed Voyager import session in Migration Assistant](docs/screenshots/voyager-import-session.png)
-
 ![Pages created by the Voyager import, listed as drafts](docs/screenshots/voyager-imported-pages.png)
 
-- Completed Voyager import session in Migration Assistant (admin).
+![Completed Voyager import session in Migration Assistant](docs/screenshots/voyager-import-session.png)
+
 - Pages created by the Voyager import, listed as drafts (admin).
+- Completed Voyager import session in Migration Assistant (admin).
 
 ## Install Impact
 

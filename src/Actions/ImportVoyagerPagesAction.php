@@ -26,7 +26,7 @@ use Throwable;
 final class ImportVoyagerPagesAction
 {
     /** Source columns the importer writes itself; any other non-empty column needs a contributor mapping or --skip-unmapped. */
-    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'meta_description', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
+    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'meta_title', 'meta_description', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
 
     public function handle(ImportSession $session, DatabaseSourceManifest $source, VoyagerImportOptions $options): VoyagerPageImportResult
     {
@@ -104,6 +104,10 @@ final class ImportVoyagerPagesAction
                 if ($description !== null && ! is_string($description)) {
                     throw new ImportRefusedException('A source page has an invalid meta description.');
                 }
+                $metaTitle = $row['meta_title'] ?? null;
+                if ($metaTitle !== null && ! is_string($metaTitle)) {
+                    throw new ImportRefusedException('A source page has an invalid meta title.');
+                }
                 $customSources = $columnMapper->sourceColumns('pages');
                 foreach ($row as $field => $fieldValue) {
                     if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ! ($field === 'template' && $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
@@ -159,7 +163,7 @@ final class ImportVoyagerPagesAction
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }
-                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'meta' => ['description' => $description, ...($slug !== null ? ['slug' => $slug] : [])]];
+                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'meta' => ['description' => $description, ...($slug !== null ? ['slug' => $slug] : []), ...(array_key_exists('meta_title', $row) ? ['title' => $metaTitle] : [])]];
                 $translationResult = resolve(SourceKeyImporter::class)->import(
                     $session,
                     'page-translation',

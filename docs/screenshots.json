@@ -7,6 +7,31 @@
     "outputDirectory": "packages/voyager-importer/docs/screenshots",
     "entries": [
         {
+            "id": "voyager-imported-pages",
+            "title": "Pages created by the Voyager import, listed as drafts.",
+            "package": "voyager-importer",
+            "surface": "admin",
+            "targetType": "admin-resource",
+            "target": "/admin/pages",
+            "required": false,
+            "notes": "The real Pages list for the capture site the Voyager command wrote to from a synthetic database, so the list and its SEO overview show only imported pages. Both fixture pages carry a meta title and description. Imported pages arrive as drafts.",
+            "useCase": "An editor finds the imported pages in the Pages list and checks they came across as drafts.",
+            "screenshotPath": "packages/voyager-importer/docs/screenshots/voyager-imported-pages.png",
+            "scenario": "admin-index",
+            "url": "/screenshot-fixtures/voyager-importer/page",
+            "waitFor": ".fi-ta-table tbody tr",
+            "fullPage": true,
+            "maxHeight": 1090,
+            "evidenceKind": "installed-app-filament-capture",
+            "fixtureKind": "installed-app-disposable-seed",
+            "user": "admin",
+            "colorSchemes": ["light"],
+            "requiresPackages": [
+                "capell-app/voyager-importer",
+                "capell-app/migration-assistant"
+            ]
+        },
+        {
             "id": "voyager-import-session",
             "title": "Completed Voyager import session in Migration Assistant.",
             "package": "voyager-importer",
@@ -39,31 +64,6 @@
                     "type": "waitFor",
                     "selector": ".fi-section:has-text(\"Signed rollback reports\") .fi-section-collapse-btn[aria-expanded=\"false\"]"
                 }
-            ]
-        },
-        {
-            "id": "voyager-imported-pages",
-            "title": "Pages created by the Voyager import, listed as drafts.",
-            "package": "voyager-importer",
-            "surface": "admin",
-            "targetType": "admin-resource",
-            "target": "/admin/pages",
-            "required": false,
-            "notes": "The real Pages list after the Voyager command from a synthetic database has run. Imported pages arrive as drafts.",
-            "useCase": "An editor finds the imported pages in the Pages list and checks they came across as drafts.",
-            "screenshotPath": "packages/voyager-importer/docs/screenshots/voyager-imported-pages.png",
-            "scenario": "admin-index",
-            "url": "/screenshot-fixtures/voyager-importer/page",
-            "waitFor": ".fi-ta-table tbody tr",
-            "fullPage": true,
-            "maxHeight": 1090,
-            "evidenceKind": "installed-app-filament-capture",
-            "fixtureKind": "installed-app-disposable-seed",
-            "user": "admin",
-            "colorSchemes": ["light"],
-            "requiresPackages": [
-                "capell-app/voyager-importer",
-                "capell-app/migration-assistant"
             ]
         }
     ],

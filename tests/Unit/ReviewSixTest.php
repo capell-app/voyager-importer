@@ -125,6 +125,28 @@ it('preserves page meta descriptions and clears them when the source becomes emp
         ->and(data_get(reviewSixResult(), 'changed_records'))->toBe(0);
 });
 
+it('imports a page meta title into the translation meta and clears it when the source empties it', function (): void {
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE pages ADD COLUMN slug TEXT');
+    $source->statement('ALTER TABLE pages ADD COLUMN meta_title TEXT');
+    $source->table('pages')->insert(['id' => 1, 'title' => 'Titled page', 'slug' => 'titled', 'body' => '<p>Body.</p>', 'status' => 'ACTIVE', 'meta_title' => 'Workshop programme and timetable for the autumn term']);
+    $site = reviewSixSite();
+    $options = reviewSixOptions(['--only' => 'pages', '--site-id' => (string) $site->id]);
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    $page = Page::query()->where('name', 'Titled page')->firstOrFail();
+    $translation = Translation::query()->where('translatable_type', $page->getMorphClass())->where('translatable_id', $page->id)->firstOrFail();
+    expect($translation->title)->toBe('Titled page')
+        ->and($translation->meta_title)->toBe('Workshop programme and timetable for the autumn term');
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and(data_get(reviewSixResult(), 'changed_records'))->toBe(0);
+
+    $source->table('pages')->where('id', 1)->update(['meta_title' => null]);
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and($translation->fresh()?->meta_title)->toBe('');
+});
+
 it('stores layout options in the options array only when set, and rejects bad keys', function (): void {
     expect(VoyagerImportOptions::fromArray(['only' => ['pages']])->toArray())->toBe(['only' => ['pages']])
         ->and(VoyagerImportOptions::fromArray(['only' => ['pages'], 'article_layout' => 'a-b'])->toArray())->toBe(['only' => ['pages'], 'article_layout' => 'a-b'])
