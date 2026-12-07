@@ -10,7 +10,7 @@ Pages and media move as site content, and redirects and translations can come ac
 
 - **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/marketplace/extensions/voyager-importer).
 - **Licence:** Published under MIT in `composer.json`.
-- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.75`, `capell-app/migration-assistant ^1.0.56`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
+- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.87`, `capell-app/migration-assistant ^1.0.56`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
 - **Install:** `composer require capell-app/voyager-importer:@beta`.
 
 ## Quick Start
@@ -29,7 +29,7 @@ A typed contributor contract provides a place to describe host-specific mappings
 
 ## Limits And Pitfalls
 
-- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0`, `capell-app/core ^1.0.75`, `capell-app/migration-assistant ^1.0.56`.
+- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0`, `capell-app/core ^1.0.87`, `capell-app/migration-assistant ^1.0.56`.
 
 ## Screens And Workflow
 
