@@ -69,7 +69,7 @@ it('reports a failed row import without row values or a previous exception chain
     foreach ($reported as $exception) {
         $text = $exception::class . $exception->getMessage() . $exception->getTraceAsString();
         expect($exception->getPrevious())->toBeNull()
-            ->and($text)->not->toContain('synthetic-secret-name', 'fixture-secret@example.test', 'synthetic-hash-value');
+            ->and($text)->not->toContain('synthetic-secret-name')->not->toContain('fixture-secret@example.test')->not->toContain('synthetic-hash-value');
     }
     $failure = collect($reported)->first(static fn (Throwable $exception): bool => $exception instanceof DatabaseImportFailureException);
     expect($failure)->toBeInstanceOf(DatabaseImportFailureException::class)

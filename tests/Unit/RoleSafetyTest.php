@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Capell\Tests\Fixtures\Models\User;
+use Capell\VoyagerImporter\Support\VoyagerRoleSafety;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Illuminate\Support\Facades\Artisan;
 use Spatie\Permission\Models\Role;
@@ -29,4 +30,9 @@ it('allows an explicit mapping to a non-privileged role and rejects privileged d
     expect(User::query()->where('email', 'role-mapping@example.test')->firstOrFail()->hasRole('voyager-admin'))->toBeTrue()
         ->and(User::query()->where('email', 'role-mapping@example.test')->firstOrFail()->hasRole('super_admin'))->toBeFalse()
         ->and(Role::query()->where('name', 'super_admin')->count())->toBe($before);
+});
+
+it('treats the former developer role as privileged, so an import cannot map people onto it', function (): void {
+    // Catches: `developer` left reserved only through `capell.roles`, which no longer lists it.
+    expect((new VoyagerRoleSafety)->isPrivileged('developer'))->toBeTrue();
 });

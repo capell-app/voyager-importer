@@ -269,14 +269,14 @@ it('reports image and file settings that still contain Voyager paths', function 
         ['id' => 96, 'key' => 'site.fixture_file', 'type' => 'file', 'value' => 'synthetic/file.pdf'],
     ]);
     expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'settings', '--json' => true]))->toBe(0);
-    expect(Artisan::output())->toContain('settings:95:value', 'settings:96:value')->not->toContain('synthetic/path.png', 'synthetic/file.pdf');
+    expect(Artisan::output())->toContain('settings:95:value', 'settings:96:value')->not->toContain('synthetic/path.png')->not->toContain('synthetic/file.pdf');
 });
 
 it('identifies the source user row when a required email is missing without printing its values', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->table('users')->insert(['id' => 101, 'name' => 'synthetic-private-name', 'password' => 'synthetic-private-hash']);
     expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'users', '--json' => true]))->toBe(1);
-    expect(Artisan::output())->toContain('users', '101')->not->toContain('synthetic-private-name', 'synthetic-private-hash');
+    expect(Artisan::output())->toContain('users', '101')->not->toContain('synthetic-private-name')->not->toContain('synthetic-private-hash');
 });
 
 it('reports a source user without an email column without accessing a missing array key', function (): void {

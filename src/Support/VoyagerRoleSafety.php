@@ -12,7 +12,7 @@ final class VoyagerRoleSafety
 {
     public function isPrivileged(string $name): bool
     {
-        $reserved = ['admin', 'super_admin'];
+        $reserved = ['admin', 'super_admin', 'developer'];
         $roles = config('capell.roles', []);
         if (is_array($roles)) {
             foreach ($roles as $role) {

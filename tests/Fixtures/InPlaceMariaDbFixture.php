@@ -95,7 +95,7 @@ final class InPlaceMariaDbFixture
             '--in-place' => true, '--actor-id' => (string) $actorId, '--json' => true,
         ]))->toBe(0);
         $output = self::output();
-        expect($output)->not->toContain($environment->readerUsername, $environment->writerUsername);
+        expect($output)->not->toContain($environment->readerUsername)->not->toContain($environment->writerUsername);
         $preview = self::decode($output);
         expect($preview)->toHaveKeys(['write_plan_digest', 'write_plan']);
         expect($preview['write_plan_digest'])->toBeString()->toMatch('/\A[a-f0-9]{64}\z/D');
