@@ -1,5 +1,7 @@
 # Migrating from Voyager
 
+Voyager's repository is archived on GitHub and its last release was 1.8.0 in September 2024, so the site you are moving off no longer receives fixes. Plan the move rather than wait for an update.
+
 This is the runbook for moving a Voyager site into Capell. It covers one site, from the first inventory to the rollback decision. The [admin guide](admin-guide.md) is the option reference; this guide is the order to do things in.
 
 Voyager Importer reads Voyager's tables directly over a Laravel database connection. It never loads Voyager classes, so it works on a Laravel version Voyager cannot run on. Execution runs inside Migration Assistant, which records a session, a result report and a rollback report.
