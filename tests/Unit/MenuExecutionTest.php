@@ -10,6 +10,7 @@ use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Navigation\Models\Navigation;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerTestValues;
 use Capell\VoyagerImporter\Tests\Support\NavigationMigrations;
@@ -19,6 +20,8 @@ use Illuminate\Support\Facades\Route;
 use Spatie\LaravelData\DataCollection;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('reports the excluded admin menu and skips other menus when Navigation is absent', function (): void {
     $source = VoyagerFixture::load('1.8.0');

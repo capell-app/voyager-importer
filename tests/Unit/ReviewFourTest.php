@@ -17,6 +17,7 @@ use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Exceptions\DatabaseImportFailureException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Support\VoyagerDbImportExecutor;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeGlobalRow;
@@ -35,6 +36,8 @@ use Illuminate\Support\Facades\Schema;
 use Spatie\LaravelSettings\Models\SettingsProperty;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /**
  * @param  array<string, mixed>  $extra

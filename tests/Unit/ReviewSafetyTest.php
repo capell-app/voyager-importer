@@ -7,9 +7,12 @@ use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseSourceIdentity;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('requires a source label even when execution is forced', function (): void {
     VoyagerFixture::load('1.8.0');
@@ -186,11 +189,15 @@ it('reports case-insensitive destination email collisions without modifying user
 });
 
 it('detects case-insensitive non-ASCII email collisions', function (): void {
-    $pdo = DB::connection()->getPdo();
-    if (! $pdo->sqliteCreateCollation('synthetic_unicode_email', static fn (string $a, string $b): int => strcmp(mb_strtolower($a), mb_strtolower($b)))) {
-        throw new LogicException('Could not create synthetic collation.');
+    // SQLite compares text byte for byte, so it needs a collation that folds the case of the accented letter. MariaDB's
+    // utf8mb4 column collation already treats the two addresses as equal under the unique email index.
+    if (DB::connection()->getDriverName() === 'sqlite') {
+        $pdo = DB::connection()->getPdo();
+        if (! $pdo->sqliteCreateCollation('synthetic_unicode_email', static fn (string $a, string $b): int => strcmp(mb_strtolower($a), mb_strtolower($b)))) {
+            throw new LogicException('Could not create synthetic collation.');
+        }
+        DB::statement('CREATE UNIQUE INDEX synthetic_unicode_email_unique ON users(email COLLATE synthetic_unicode_email)');
     }
-    DB::statement('CREATE UNIQUE INDEX synthetic_unicode_email_unique ON users(email COLLATE synthetic_unicode_email)');
     User::factory()->create(['email' => 'Émile@example.test']);
     $source = VoyagerFixture::load('1.8.0');
     $source->table('users')->insert(['id' => 1, 'name' => 'Fixture', 'email' => 'émile@example.test', 'password' => 'synthetic']);
@@ -217,11 +224,14 @@ it('refuses a source user whose email differs only in case from an existing user
 });
 
 it('records collation-style email uniqueness violations as conflicts', function (): void {
-    $pdo = DB::connection()->getPdo();
-    if (! $pdo->sqliteCreateCollation('synthetic_email', static fn (string $a, string $b): int => strcmp(str_replace('é', 'e', mb_strtolower($a)), str_replace('é', 'e', mb_strtolower($b))))) {
-        throw new LogicException('Could not create synthetic collation.');
+    // SQLite needs a collation that folds the accent; MariaDB's utf8mb4 column collation folds it already.
+    if (DB::connection()->getDriverName() === 'sqlite') {
+        $pdo = DB::connection()->getPdo();
+        if (! $pdo->sqliteCreateCollation('synthetic_email', static fn (string $a, string $b): int => strcmp(str_replace('é', 'e', mb_strtolower($a)), str_replace('é', 'e', mb_strtolower($b))))) {
+            throw new LogicException('Could not create synthetic collation.');
+        }
+        DB::statement('CREATE UNIQUE INDEX synthetic_email_unique ON users(email COLLATE synthetic_email)');
     }
-    DB::statement('CREATE UNIQUE INDEX synthetic_email_unique ON users(email COLLATE synthetic_email)');
     User::factory()->create(['email' => 'emile@example.test']);
     $source = VoyagerFixture::load('1.8.0');
     $source->table('users')->insert(['id' => 9, 'name' => 'Fixture', 'email' => 'émile@example.test', 'password' => 'synthetic']);
@@ -234,6 +244,11 @@ it('refuses an update if another user has the same email with different casing',
     $source->table('users')->insert(['id' => 1, 'name' => 'Original', 'email' => 'fixture@example.test', 'password' => 'synthetic']);
     $options = ['--execute' => true, '--force' => true, '--no-interaction' => true, '--connection' => 'voyager_fixture', '--source-label' => 'source-a', '--only' => 'users', '--json' => true];
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    // MariaDB's default email collation is case-insensitive, so the other-casing user could not exist there. Compare
+    // emails byte for byte, as SQLite does, so the importer's own refusal is what both databases exercise.
+    if (DB::connection()->getDriverName() !== 'sqlite') {
+        DB::statement('ALTER TABLE users MODIFY email VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+    }
     User::factory()->create(['email' => 'FIXTURE@example.test']);
     $source->table('users')->where('id', 1)->update(['name' => 'Changed']);
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0);

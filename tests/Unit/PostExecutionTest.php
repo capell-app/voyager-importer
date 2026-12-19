@@ -16,6 +16,7 @@ use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerTestValues;
 use Illuminate\Support\Facades\Artisan;
@@ -23,6 +24,8 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('reports skipped source posts when the optional blog package is absent', function (): void {
     $source = VoyagerFixture::load('1.8.0');

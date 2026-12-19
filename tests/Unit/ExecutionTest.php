@@ -10,6 +10,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Tests\Fixtures\MappedVoyagerContributor;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
@@ -21,6 +22,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Spatie\LaravelSettings\Models\SettingsProperty;
 use Spatie\Permission\Models\Permission;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('executes a selected setting and skips it on a second import without exposing the value', function (): void {
     VoyagerFixture::load('1.8.0');

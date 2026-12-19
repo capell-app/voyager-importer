@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeVoyagerContributor;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
@@ -25,6 +26,8 @@ use Illuminate\Support\Facades\Schema;
 use Spatie\LaravelSettings\Models\SettingsProperty;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('imports a page with its content and skips it on a repeated execution', function (): void {
     $source = VoyagerFixture::load('1.8.0');

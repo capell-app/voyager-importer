@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Actions\StoreImportedMediaAction;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Support\VoyagerMediaWriteJournal;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeVoyagerContributor;
@@ -25,6 +26,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('streams each distinct local media file and leaves the old storage path available', function (): void {
     Storage::fake('public');

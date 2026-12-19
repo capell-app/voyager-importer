@@ -15,6 +15,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Actions\AuthoriseVoyagerPlannedRecordsAction;
 use Capell\VoyagerImporter\Actions\WriteVoyagerPlannedRecordsAction;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
@@ -24,6 +25,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /** @return array{DatabaseSourceManifest, ImportSession, int} */
 function siteScopedWriterFixture(Site $site): array

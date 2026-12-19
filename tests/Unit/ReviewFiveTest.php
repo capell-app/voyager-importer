@@ -11,6 +11,7 @@ use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Exceptions\DatabaseImportFailureException;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Actions\ImportVoyagerPageUrlAction;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Illuminate\Database\Connection;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /**
  * @param  array<string, mixed>  $extra

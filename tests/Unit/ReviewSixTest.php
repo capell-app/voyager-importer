@@ -15,12 +15,15 @@ use Capell\Core\Models\Translation;
 use Capell\Core\Support\Extensions\ExtensionContributionReceiptRegistry;
 use Capell\Frontend\Support\Render\PublicRenderDataContributorRegistry;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Actions\ImportVoyagerPageUrlAction;
 use Capell\VoyagerImporter\Actions\ResolveVoyagerLayoutTargetsAction;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schema;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /**
  * @param  array<string, mixed>  $extra

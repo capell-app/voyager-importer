@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Actions\WriteVoyagerPlannedRecordsAction;
 use Capell\VoyagerImporter\Data\VoyagerPlannedRecord;
 use Capell\VoyagerImporter\Models\ImportedRoleAssignment;
@@ -26,6 +27,8 @@ use Illuminate\Support\Facades\Schema;
 use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /**
  * Lower-level writer persistence evidence only. The production orchestration separately

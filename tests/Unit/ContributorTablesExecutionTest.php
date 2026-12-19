@@ -7,6 +7,7 @@ use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeImportedTableRow;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeVoyagerTableContributor;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 it('imports contributor tables idempotently and rolls back only imported rows', function (): void {
     Schema::create('synthetic_imported_rows', static function (Blueprint $table): void {

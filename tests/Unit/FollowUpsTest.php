@@ -20,6 +20,7 @@ use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\DatabaseSourceIdentity;
 use Capell\Navigation\Models\Navigation;
 use Capell\Tests\Fixtures\Models\User;
+use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Actions\AssignVoyagerUserRolesAction;
 use Capell\VoyagerImporter\Actions\ResolveVoyagerAuthorAction;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
@@ -34,6 +35,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+
+uses(UsesIsolatedMigrationDatabase::class);
 
 /**
  * @param  array<string, mixed>  $extra
