@@ -14,6 +14,7 @@ use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\PublicRecords;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
@@ -38,13 +39,16 @@ final class ImportVoyagerPostsAction
         if (! in_array('posts', $source->tables, true)) {
             return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
         }
+
         $article = VoyagerBlogBridge::newArticle();
         if (! $article instanceof Model) {
             return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
         }
+
         if ($options->siteId === null || $session->target_type !== 'site' || $session->target_id !== $options->siteId) {
             throw new ImportRefusedException((string) __('capell-voyager-importer::commands.target_site_posts'));
         }
+
         $site = Site::query()->findOrFail($options->siteId);
         $targets = resolve(ResolveVoyagerLayoutTargetsAction::class)->handle($site, $options, true);
         $layout = $targets['layout'];
@@ -52,6 +56,7 @@ final class ImportVoyagerPostsAction
         if (! $layout instanceof Layout || ! $blueprint instanceof Blueprint) {
             throw new ImportRefusedException((string) __('capell-voyager-importer::commands.missing_prerequisites', ['missing' => implode(', ', resolve(ResolveVoyagerLayoutTargetsAction::class)->missing($site, $options, ['posts'], true))]));
         }
+
         $authors = resolve(ResolveVoyagerAuthorAction::class);
         foreach (DB::connection($source->connection)->table('posts')->orderBy('id')->cursor() as $item) {
             $row = (array) $item;
@@ -63,6 +68,7 @@ final class ImportVoyagerPostsAction
                 if ((! is_string($id) && ! is_int($id)) || ! is_string($title) || ($body !== null && ! is_string($body)) || ! is_string($status)) {
                     throw new ImportRefusedException('A source post is missing required fields.');
                 }
+
                 if (is_string($body) && str_contains($body, '/storage/')) {
                     $unmapped = 0;
                     $body = resolve(RewriteImportedVoyagerHtmlAction::class)->handle($body, $session, $source, $options, $unmapped);
@@ -70,10 +76,12 @@ final class ImportVoyagerPostsAction
                         $skippedFields[] = 'posts:' . $id . ':body: ' . $unmapped . ' unresolved media URL(s)';
                     }
                 }
+
                 $status = strtoupper(trim($status));
                 if (! in_array($status, ['ACTIVE', 'INACTIVE', 'PUBLISHED', 'PUBLISH', 'DRAFT', 'PENDING'], true)) {
                     throw new ImportRefusedException('A source post has an unsupported status.');
                 }
+
                 $pageLayout = $layout;
                 $templateMapped = false;
                 $template = $row['template'] ?? null;
@@ -81,12 +89,14 @@ final class ImportVoyagerPostsAction
                     if (! is_string($template)) {
                         throw new ImportRefusedException('A source template has an invalid value.');
                     }
+
                     $mappedLayout = resolve(ResolveVoyagerTemplateAction::class)->handle($template, $site->id);
                     if ($mappedLayout instanceof Layout) {
                         $pageLayout = $mappedLayout;
                         $templateMapped = true;
                     }
                 }
+
                 $columnMapper = resolve(MapVoyagerColumnsAction::class);
                 $custom = $columnMapper->handle('posts', $row, clone $article);
                 foreach ($custom as $field => $value) {
@@ -97,35 +107,43 @@ final class ImportVoyagerPostsAction
                         if ($unmapped > 0) {
                             $skippedFields[] = 'posts:' . $id . ':' . $field . ': ' . $unmapped . ' unresolved media URL(s)';
                         }
+
                         if ($nonMedia > 0) {
                             $skippedFields[] = 'posts:' . $id . ':' . $field . ': ' . $nonMedia . ' non-media values skipped';
                         }
                     }
                 }
+
                 $author = $authors->handle('posts', $id, $row['author_id'] ?? null, clone $article, $session, $source);
                 if ($author['report'] !== null) {
                     $skippedFields[] = $author['report'];
                 }
+
                 $customSources = $columnMapper->sourceColumns('posts');
                 foreach ($row as $field => $fieldValue) {
-                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ! ($field === 'template' && $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
+                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ($field !== 'template' || ! $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
                         if (! $options->skipUnmapped) {
                             throw new ImportRefusedException('A source post has content that cannot yet be imported safely.');
                         }
+
                         $skippedFields[] = 'posts:' . $id . ':' . $field;
                     }
                 }
+
                 $slug = $row['slug'] ?? null;
                 if ($slug !== null && (! is_string($slug) || preg_match('~\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\z~D', $slug) !== 1)) {
                     throw new ImportRefusedException('A source post has an invalid slug.');
                 }
+
                 if (is_string($slug) && $options->postUrlPrefix === null) {
                     throw new ImportRefusedException('A source post URL prefix is required.');
                 }
+
                 $deleted = $row['deleted_at'] ?? null;
                 if ($deleted !== null && ! is_string($deleted)) {
                     throw new ImportRefusedException('A source post has an invalid deletion date.');
                 }
+
                 $data = ['title' => $title, 'body' => $body, 'status' => $status, 'deleted_at' => $deleted, 'publish' => $options->publishFromSourceStatus, 'site_id' => $site->id, 'language_id' => $site->language_id, 'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id, 'contributed' => $custom, ...$author['attributes']];
                 $key = $source->sourceKey((string) $id);
                 if ($deleted !== null) {
@@ -134,6 +152,7 @@ final class ImportVoyagerPostsAction
                         $changes[] = $urlChange;
                     }
                 }
+
                 $result = resolve(SourceKeyImporter::class)->import(
                     $session,
                     'post',
@@ -160,10 +179,17 @@ final class ImportVoyagerPostsAction
                 if ($result->outcome === 'conflict') {
                     continue;
                 }
+
                 $page = VoyagerBlogBridge::findArticle($result->targetId) ?? throw new ImportRefusedException('A destination post is unavailable.');
+                if (PublicRecords::mustStayAsTheyAre($page)) {
+                    // The row of the page did not change. Its words or its address may have.
+                    continue;
+                }
+
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }
+
                 $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, ...($slug !== null ? ['meta' => ['slug' => $slug]] : [])];
                 $translationResult = resolve(SourceKeyImporter::class)->import(
                     $session,
@@ -176,10 +202,12 @@ final class ImportVoyagerPostsAction
                 if ($translationResult->outcome === 'conflict') {
                     throw new ImportRefusedException('A destination post translation has changed.');
                 }
+
                 if (in_array($translationResult->outcome, ['created', 'updated'], true)) {
                     $translation = Translation::query()->withoutGlobalScopes()->findOrFail($translationResult->targetId);
                     $changes[] = new DatabaseRollbackChange($translation, $translationResult->beforeImage, $translationResult);
                 }
+
                 if (is_string($slug) && $deleted === null && $options->urlConflict === 'skip' && resolve(ImportVoyagerPageUrlAction::class)->conflicts($session, 'post-url', $key, $site->id, $site->language_id, rtrim($options->postUrlPrefix ?? '', '/') . '/' . $slug)) {
                     $skippedFields[] = 'posts:' . $id . ':url ' . rtrim($options->postUrlPrefix ?? '', '/') . '/' . $slug . ' skipped (destination URL exists)';
                 } elseif (is_string($slug) && $deleted === null) {
@@ -194,6 +222,7 @@ final class ImportVoyagerPostsAction
                             if (ImportVoyagerPageUrlAction::urlTaken($urlData['site_id'], $urlData['language_id'], $urlData['url'], $url->exists ? $url->getKey() : null)) {
                                 throw new ImportRefusedException('A destination post URL already exists.');
                             }
+
                             $url->forceFill([...$urlData, 'is_manual' => false])->save();
 
                             return $url;
@@ -202,6 +231,7 @@ final class ImportVoyagerPostsAction
                     if ($urlResult->outcome === 'conflict') {
                         throw new ImportRefusedException('A destination post URL has changed.');
                     }
+
                     if (in_array($urlResult->outcome, ['created', 'updated'], true)) {
                         $url = PageUrl::query()->withoutGlobalScopes()->findOrFail($urlResult->targetId);
                         $changes[] = new DatabaseRollbackChange($url, $urlResult->beforeImage, $urlResult);

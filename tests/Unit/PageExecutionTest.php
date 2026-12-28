@@ -10,6 +10,8 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
+use Capell\MigrationAssistant\Contracts\PageImportDestination;
+use Capell\MigrationAssistant\Data\ImportDestinationData;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
@@ -18,8 +20,8 @@ use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Tests\Fixtures\FakeVoyagerContributor;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerTestValues;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
@@ -89,6 +91,12 @@ it('imports a page URL as a tracked, reversible target', function (): void {
     $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
     expect($result->skipped)->toBe([])->and($result->deleted)->toBe(3)
         ->and(PageUrl::query()->where('url', '/fixture-page')->exists())->toBeFalse();
+
+    // The page waits in the bin and does not hold its address, so the same import runs again.
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.pages.created'))->toBe(1)
+        ->and(PageUrl::query()->where('url', '/fixture-page')->sole()->pageable_id)->not->toBe($page->id)
+        ->and(Page::query()->onlyTrashed()->whereKey($page->id)->exists())->toBeTrue();
 });
 
 it('preserves the source slug and actor when saving the imported translation', function (): void {
@@ -107,6 +115,49 @@ it('preserves the source slug and actor when saving the imported translation', f
     $translation->forceFill(['content' => 'Edited'])->save();
     expect(PageUrl::query()->where('pageable_type', $page->getMorphClass())->where('pageable_id', $page->id)->count())->toBe(1)
         ->and(PageUrl::query()->where('pageable_type', $page->getMorphClass())->where('pageable_id', $page->id)->value('url'))->toBe('/synthetic-url');
+});
+
+it('leaves public pages alone where changes wait for approval, and brings new ones unpublished', function (): void {
+    // Bug caught: a second import changed, or took down, pages that visitors read, without the approval the site asks for.
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE pages ADD COLUMN slug TEXT');
+    $source->statement('ALTER TABLE pages ADD COLUMN deleted_at TEXT');
+    $source->table('pages')->insert([
+        ['id' => 61, 'title' => 'Opening hours', 'body' => '<p>Old words</p>', 'status' => 'PUBLISHED', 'slug' => 'opening-hours', 'deleted_at' => null],
+        ['id' => 62, 'title' => 'Prices', 'body' => '<p>Cheap</p>', 'status' => 'PUBLISHED', 'slug' => 'prices', 'deleted_at' => null],
+    ]);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+
+    app()->instance(PageImportDestination::class, new class implements PageImportDestination
+    {
+        public function keepsImportsApart(): bool
+        {
+            return true;
+        }
+
+        public function describe(ImportSession $session, int $pages): ?ImportDestinationData
+        {
+            return null;
+        }
+    });
+    // Only the address changes for the first page, so its own row counts as unchanged.
+    $source->table('pages')->where('id', 61)->update(['slug' => 'hours']);
+    $source->table('pages')->where('id', 62)->update(['deleted_at' => '2026-01-01 00:00:00']);
+    $source->table('pages')->insert(['id' => 63, 'title' => 'New page', 'body' => 'New', 'status' => 'PUBLISHED', 'slug' => 'new-page', 'deleted_at' => null]);
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0, Artisan::output());
+
+    $addresses = PageUrl::query()->where('site_id', $site->id)->where('status', true)->pluck('url')->all();
+    expect($addresses)->toContain('/opening-hours', '/prices')
+        ->and($addresses)->not->toContain('/hours')
+        ->and(Page::query()->where('name', 'Prices')->exists())->toBeTrue()
+        ->and(PublishSentinel::isDraftValue(Page::query()->where('name', 'Prices')->firstOrFail()->visible_from))->toBeFalse()
+        ->and(PublishSentinel::isDraftValue(Page::query()->where('name', 'New page')->firstOrFail()->visible_from))->toBeTrue()
+        ->and(data_get(ImportSession::query()->latest('id')->firstOrFail()->result_summary, 'warnings'))->toContain(__('capell-voyager-importer::commands.waits_for_approval'));
 });
 
 it('preserves Voyager publication states and soft deletion', function (): void {
@@ -242,19 +293,20 @@ it('keeps the existing publication time when an imported published page changes'
     Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
     $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true];
     try {
-        Carbon::setTestNow('2026-01-01 12:00:00');
+        Date::setTestNow('2026-01-01 12:00:00');
         expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
         $page = Page::query()->where('name', 'First')->firstOrFail();
         $published = $page->visible_from?->toDateTimeString();
         if ($published === null) {
             throw new LogicException('The imported page was not published.');
         }
+
         $source->table('pages')->where('id', 77)->update(['title' => 'Second']);
-        Carbon::setTestNow('2026-02-01 12:00:00');
+        Date::setTestNow('2026-02-01 12:00:00');
         expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
             ->and($page->refresh()->visible_from?->toDateTimeString())->toBe($published);
     } finally {
-        Carbon::setTestNow();
+        Date::setTestNow();
     }
 });
 

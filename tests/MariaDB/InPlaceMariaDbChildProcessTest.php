@@ -15,6 +15,9 @@ use Capell\Core\Models\Translation;
 use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Actions\BuildDedicatedImportConfigurationAction;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
+use Capell\MigrationAssistant\Models\ImportRollbackReport;
+use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbEnvironment;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbTestCase;
@@ -33,7 +36,7 @@ use Symfony\Component\Process\Process;
  */
 final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
 {
-    private const array BOOKKEEPING = ['import_sessions', 'import_source_keys', 'database_source_labels', 'import_rollback_reports', 'import_rollback_audits'];
+    private const array BOOKKEEPING = ['import_sessions', 'import_source_keys', 'database_source_labels', 'import_rollback_reports', 'import_rollback_audits', 'site_domain_claim_locks'];
 
     private const array SOURCES = ['pages', 'translations', 'settings', 'users'];
 
@@ -81,7 +84,7 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
         $this->siteId = InPlaceMariaDbFixture::key($site);
         $this->actorId = InPlaceMariaDbFixture::key($actor);
         $this->environment = InPlaceMariaDbFixture::environment();
-        foreach (array_unique(array_map(static fn (string $class): string => (new $class)->getTable(), [Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class])) as $table) {
+        foreach (array_unique(['capell_site_domain_claim_locks', ...array_map(static fn (string $class): string => (new $class)->getTable(), [Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class])]) as $table) {
             $this->admin->statement(sprintf('GRANT INSERT, UPDATE, DELETE ON `%s`.`%s` TO %s', $this->environment->database, $table, $this->environment->writerAccountLiteral()));
         }
 
@@ -101,6 +104,7 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
     {
         $sourceBefore = $this->rows(self::SOURCES);
         $before = $this->checksums();
+        $liveBefore = $this->liveRows();
         $bookkeeping = array_map(TableName::resolve(...), self::BOOKKEEPING);
         $options = ['--in-place' => true, '--dedicated' => true, '--only' => 'pages,translations', '--site-id' => (string) $this->siteId, '--locale-map' => 'fr_FR=fr', '--source-label' => 'voyager-same-database', '--actor-id' => (string) $this->actorId, '--json' => true];
 
@@ -132,7 +136,7 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
         // A refusal may record its own audit evidence, so only the destination and source tables are compared.
         $beforeRefusal = array_diff_key($this->checksums(), array_flip($bookkeeping));
         try {
-            $refusedExit = Artisan::call('migration-assistant:rollback-execute', ['session' => self::text(data_get($executed, 'session')), '--actor' => (string) $this->actorId, '--json' => true]);
+            $refusedExit = Artisan::call('migration-assistant:rollback-execute', ['session' => self::text(data_get($executed, 'session')), '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
         } catch (ImportRefusedException) {
             $refusedExit = 1;
         }
@@ -141,14 +145,215 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
         $this->assertSame($beforeRefusal, array_diff_key($this->checksums(), array_flip($bookkeeping)));
 
         // The rollback of a dedicated import runs in its own child, limited to the profiles the import recorded.
-        [$exit, $rolledBack] = $this->launch('migration-assistant:rollback-execute', ['session' => self::text(data_get($executed, 'session')), '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true]);
+        [$exit, $rolledBack] = $this->launch('migration-assistant:rollback-execute', ['session' => self::text(data_get($executed, 'session')), '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
         $this->assertSame(0, $exit, json_encode($rolledBack, JSON_THROW_ON_ERROR));
         $this->assertSame([], data_get($rolledBack, 'skipped'));
-        $this->assertSame(array_diff_key($before, array_flip($bookkeeping)), array_diff_key($this->checksums(), array_flip($bookkeeping)));
+        $this->assertEquals($liveBefore, $this->liveRows(), 'Outside the bin everything is as it was before the import.');
         $this->assertSame($sourceBefore, $this->rows(self::SOURCES));
+
+        // The pages wait in the bin, and do not stop the same import from running again.
+        $binned = Page::query()->withoutGlobalScopes()->onlyTrashed()->where('site_id', $this->siteId)->get();
+        $this->assertCount(2, $binned);
+        [, $afresh] = $this->launch('voyager-importer:import', $options);
+        [$exit, $repeated] = $this->launch('voyager-importer:import', [...$options, '--execute' => true, '--force' => true, '--write-plan-digest' => self::text(data_get($afresh, 'write_plan_digest'))]);
+        $this->assertSame(0, $exit, json_encode($repeated, JSON_THROW_ON_ERROR));
+        $this->assertSame(2, data_get($repeated, 'entities.pages.created'));
+        $this->assertSame(2, Page::query()->withoutGlobalScopes()->whereNull('deleted_at')->whereIn('name', $binned->pluck('name'))->count());
 
         // No child left its private configuration cache, which held the restricted credentials, behind.
         $this->assertSame([], File::glob(storage_path('framework/dedicated-imports/*')));
+    }
+
+    public function test_a_writer_set_up_by_the_earlier_guide_is_told_which_right_is_missing_before_any_write(): void
+    {
+        // The earlier guide did not name the table in which Core keeps the order of page changes.
+        $this->admin->statement(sprintf('REVOKE INSERT, UPDATE, DELETE ON `%s`.`capell_site_domain_claim_locks` FROM %s', $this->environment->database, $this->environment->writerAccountLiteral()));
+        $before = $this->checksums();
+        $options = ['--in-place' => true, '--dedicated' => true, '--only' => 'pages,translations', '--site-id' => (string) $this->siteId, '--locale-map' => 'fr_FR=fr', '--source-label' => 'voyager-same-database', '--actor-id' => (string) $this->actorId, '--json' => true];
+
+        foreach ([[], ['--execute' => true, '--force' => true, '--write-plan-digest' => str_repeat('a', 64)]] as $mode) {
+            [$exit, $refused] = $this->launch('voyager-importer:import', [...$options, ...$mode]);
+            $this->assertSame(1, $exit, json_encode($refused, JSON_THROW_ON_ERROR));
+            $this->assertSame('privilege_outside_plan', data_get($refused, 'reason'), json_encode($refused, JSON_THROW_ON_ERROR));
+            $this->assertStringContainsString('lacks these rights: INSERT, UPDATE, DELETE on capell_site_domain_claim_locks.', self::text(data_get($refused, 'cause')));
+        }
+
+        $this->assertSame($before, $this->checksums());
+    }
+
+    public function test_every_missing_right_is_named_for_both_accounts_before_any_write(): void
+    {
+        $options = ['--in-place' => true, '--dedicated' => true, '--only' => 'pages,translations', '--site-id' => (string) $this->siteId, '--locale-map' => 'fr_FR=fr', '--source-label' => 'voyager-same-database', '--actor-id' => (string) $this->actorId, '--json' => true];
+        $before = $this->checksums();
+        $reader = sprintf("'%s'@'%%'", $this->environment->readerUsername);
+        $this->admin->statement(sprintf('REVOKE SELECT ON `%s`.`capell_site_domain_claim_locks` FROM %s', $this->environment->database, $reader));
+
+        [$exit, $refused] = $this->launch('voyager-importer:import', $options);
+        $this->assertSame(1, $exit);
+        $this->assertSame('metadata_visibility', data_get($refused, 'reason'), json_encode($refused, JSON_THROW_ON_ERROR));
+        $this->assertStringContainsString('lacks this right: SELECT on capell_site_domain_claim_locks. Grant it and try again.', self::text(data_get($refused, 'cause')));
+
+        $tables = ['capell_site_domain_claim_locks', 'capell_import_sessions', 'capell_import_source_keys', 'capell_database_source_labels', 'capell_import_rollback_reports', 'capell_import_rollback_audits', ...array_map(static fn (string $class): string => (new $class)->getTable(), [Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class])];
+        foreach ($tables as $table) {
+            $this->admin->statement(sprintf('REVOKE INSERT, UPDATE, DELETE ON `%s`.`%s` FROM %s', $this->environment->database, $table, $this->environment->writerAccountLiteral()));
+        }
+
+        [$exit, $refused] = $this->launch('voyager-importer:import', $options);
+        $cause = self::text(data_get($refused, 'cause'));
+        $this->assertSame(1, $exit);
+        $this->assertSame('privilege_outside_plan', data_get($refused, 'reason'), json_encode($refused, JSON_THROW_ON_ERROR));
+        foreach ($tables as $table) {
+            $this->assertStringContainsString($table, $cause);
+        }
+
+        $this->assertStringEndsWith('Grant them and try again.', $cause);
+        $this->assertSame($before, $this->checksums());
+    }
+
+    public function test_an_import_made_before_the_update_is_undone_once_its_account_has_the_new_right(): void
+    {
+        $liveBefore = $this->liveRows();
+        $options = ['--in-place' => true, '--dedicated' => true, '--only' => 'pages,translations', '--site-id' => (string) $this->siteId, '--locale-map' => 'fr_FR=fr', '--source-label' => 'voyager-same-database', '--actor-id' => (string) $this->actorId, '--json' => true];
+        [, $preview] = $this->launch('voyager-importer:import', $options);
+        [$exit, $executed] = $this->launch('voyager-importer:import', [...$options, '--execute' => true, '--force' => true, '--write-plan-digest' => self::text(data_get($preview, 'write_plan_digest'))]);
+        $this->assertSame(0, $exit, json_encode($executed, JSON_THROW_ON_ERROR));
+
+        // What the earlier version recorded: no table for the order of page changes, and a proof of the rights of that day.
+        $session = ImportSession::query()->where('uuid', self::text(data_get($executed, 'session')))->sole();
+        $report = ImportRollbackReport::query()->where('import_session_id', $session->getKey())->sole();
+        $manifest = (array) $session->manifest;
+        $plan = self::section($manifest, 'write_plan');
+        $storage = self::section($plan, 'storage');
+        $this->assertArrayHasKey('site_domain_claim_locks', $storage);
+        unset($storage['site_domain_claim_locks'], $plan['settled_digest']);
+        $plan = [...$plan, 'storage' => $storage, 'proof_digest' => hash('sha256', 'the rights of that day')];
+        $session->forceFill(['manifest' => [...$manifest, 'write_plan' => $plan]])->saveQuietly();
+        $provenance = [...(array) $report->provenance, 'write_plan' => $plan];
+        $report->forceFill(['provenance' => $provenance, 'provenance_signature' => RollbackProvenance::sign($provenance)])->saveQuietly();
+
+        $right = sprintf('INSERT, UPDATE, DELETE ON `%s`.`capell_site_domain_claim_locks`', $this->environment->database);
+        $undo = ['session' => (string) $session->uuid, '--dedicated' => true, '--force' => true, '--actor' => (string) $this->actorId, '--json' => true];
+        $this->admin->statement('REVOKE ' . $right . ' FROM ' . $this->environment->writerAccountLiteral());
+        $imported = $this->checksums();
+        [$exit, $refused] = $this->launch('migration-assistant:rollback-execute', $undo);
+        $this->assertNotSame(0, $exit);
+        $this->assertSame('privilege_outside_plan', data_get($refused, 'reason'), json_encode($refused, JSON_THROW_ON_ERROR));
+        $this->assertStringContainsString('lacks these rights: INSERT, UPDATE, DELETE on capell_site_domain_claim_locks. Grant them and try again.', self::text(data_get($refused, 'cause')));
+        $this->assertSame($imported, $this->checksums(), 'A refused undo removes nothing.');
+
+        $this->admin->statement('GRANT ' . $right . ' TO ' . $this->environment->writerAccountLiteral());
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', $undo);
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertSame([], data_get($undone, 'skipped'));
+        $this->assertEquals($liveBefore, $this->liveRows());
+        $this->assertCount(2, Page::query()->withoutGlobalScopes()->onlyTrashed()->where('site_id', $this->siteId)->get());
+    }
+
+    public function test_an_undo_puts_every_imported_page_in_the_bin_after_the_site_got_another_page_and_an_update(): void
+    {
+        $older = Page::factory()->create(['site_id' => $this->siteId]);
+        $liveBefore = $this->liveRows();
+        $session = $this->importPages();
+        $imported = $this->importedPages();
+        $this->assertCount(4, $imported);
+
+        // Both change the row of every imported page, and nobody edited one.
+        $added = Page::factory()->parent($older)->create(['site_id' => $this->siteId]);
+        $this->assertNotSame(array_column($imported, '_lft', 'id'), array_column($this->importedPages(), '_lft', 'id'));
+        Schema::table((new Page)->getTable(), static fn (TableBlueprint $table) => $table->string('added_later')->default('new'));
+
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', ['session' => $session, '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
+
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertSame([], data_get($undone, 'skipped'));
+        $this->assertSame([], $this->importedPages(binned: false));
+        $this->assertCount(4, $this->importedPages());
+        $added->forceDelete();
+        $belongings = array_flip(array_map(static fn (string $class): string => (new $class)->getTable(), [Translation::class, PageUrl::class, ContentGraphEdge::class]));
+        $this->assertEquals(array_intersect_key($liveBefore, $belongings), array_intersect_key($this->liveRows(), $belongings));
+    }
+
+    public function test_an_undo_leaves_an_edited_page_whole_and_puts_the_others_in_the_bin(): void
+    {
+        $session = $this->importPages();
+        $words = $this->rows([(new Translation)->getTable(), (new PageUrl)->getTable()]);
+        $edited = Page::query()->withoutGlobalScopes()->where('name', 'About the plates')->sole();
+        $edited->forceFill(['name' => 'Edited by hand'])->save();
+        $belongsToEdited = static fn (array $rows, string $owner): array => array_values(array_filter($rows, static fn (mixed $row): bool => in_array(data_get($row, $owner . '_id'), [$edited->id, (string) $edited->id], true) && in_array(data_get($row, $owner . '_type'), [$edited->getMorphClass(), Page::class], true)));
+        $wordsBefore = $belongsToEdited($words[(new Translation)->getTable()], 'translatable');
+        $addressesBefore = $belongsToEdited($words[(new PageUrl)->getTable()], 'pageable');
+        $this->assertNotSame([], $wordsBefore);
+
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', ['session' => $session, '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
+
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertSame([$edited->id], array_column($this->importedPages(binned: false), 'id'));
+        $this->assertCount(4, $this->importedPages());
+        $left = $this->rows([(new Translation)->getTable(), (new PageUrl)->getTable()]);
+        $this->assertEquals($wordsBefore, $belongsToEdited($left[(new Translation)->getTable()], 'translatable'));
+        $this->assertEquals($addressesBefore, $belongsToEdited($left[(new PageUrl)->getTable()], 'pageable'));
+        $this->assertContains('edited_after_import', array_column((array) data_get($undone, 'skipped'), 'reason'));
+        $this->assertContains('owner_kept', array_column((array) data_get($undone, 'skipped'), 'reason'));
+    }
+
+    public function test_an_undo_leaves_a_page_whole_when_only_its_words_changed(): void
+    {
+        $session = $this->importPages();
+        $page = Page::query()->withoutGlobalScopes()->where('name', 'About the plates')->sole();
+        [$words, $addresses] = [(new Translation)->getTable(), (new PageUrl)->getTable()];
+        $belongings = fn (): array => [
+            $this->admin->table($words)->where('translatable_type', $page->getMorphClass())->where('translatable_id', $page->id)->orderBy('id')->get()->all(),
+            $this->admin->table($addresses)->where('pageable_type', $page->getMorphClass())->where('pageable_id', $page->id)->orderBy('id')->get()->all(),
+        ];
+        $this->admin->table($words)->where('translatable_id', $page->id)->where('title', 'Les plaques')->update(['title' => 'Par une personne']);
+        $before = $belongings();
+        $this->assertCount(2, $before[0]);
+
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', ['session' => $session, '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
+
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertSame([$page->id], array_column($this->importedPages(binned: false), 'id'));
+        $this->assertEquals($before, $belongings());
+        $this->assertContains('part_kept', array_column((array) data_get($undone, 'skipped'), 'reason'));
+    }
+
+    public function test_an_undo_puts_a_page_in_the_bin_with_its_words_when_a_page_beneath_it_is_in_the_bin(): void
+    {
+        $session = $this->importPages();
+        $page = Page::query()->withoutGlobalScopes()->where('name', 'About the plates')->sole();
+        $beneath = Page::factory()->parent($page)->create(['site_id' => $this->siteId]);
+        $beneath->delete();
+        $live = fn (string $table, string $owner): int => $this->admin->table($table)->where($owner . '_type', $page->getMorphClass())->where($owner . '_id', $page->id)->whereNull('deleted_at')->count();
+        $counts = [$live((new Translation)->getTable(), 'translatable'), $live((new PageUrl)->getTable(), 'pageable')];
+        $this->assertSame(2, $counts[0]);
+
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', ['session' => $session, '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
+
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertSame([], data_get($undone, 'skipped'));
+        $this->assertSame([], $this->importedPages(binned: false));
+        $this->assertCount(4, $this->importedPages());
+        $this->assertTrue(Page::query()->withoutGlobalScopes()->onlyTrashed()->whereKey($page->id)->exists());
+        $this->assertTrue(Page::query()->withoutGlobalScopes()->onlyTrashed()->whereKey($beneath->id)->exists());
+        $this->assertSame([0, 0], [$live((new Translation)->getTable(), 'translatable'), $live((new PageUrl)->getTable(), 'pageable')]);
+
+        Page::query()->withoutGlobalScopes()->onlyTrashed()->findOrFail($page->id)->restore();
+        $this->assertSame($counts, [$live((new Translation)->getTable(), 'translatable'), $live((new PageUrl)->getTable(), 'pageable')]);
+    }
+
+    public function test_an_undo_leaves_and_names_the_pages_it_cannot_check(): void
+    {
+        foreach ([$this->environment->writerAccountLiteral(), "'" . $this->environment->readerUsername . "'@'%'"] as $account) {
+            $this->admin->statement(sprintf('REVOKE SELECT ON `%s`.`%s` FROM %s', $this->environment->database, TableName::resolve('asset_attachments'), $account));
+        }
+
+        $session = $this->importPages();
+
+        [$exit, $undone] = $this->launch('migration-assistant:rollback-execute', ['session' => $session, '--dedicated' => true, '--actor' => (string) $this->actorId, '--json' => true, '--force' => true]);
+
+        $this->assertSame(0, $exit, json_encode($undone, JSON_THROW_ON_ERROR));
+        $this->assertCount(4, $this->importedPages());
+        $this->assertContains('cannot_tell', array_column((array) data_get($undone, 'skipped'), 'reason'));
     }
 
     public function test_a_child_whose_default_is_not_the_writer_is_refused_before_any_write(): void
@@ -187,6 +392,27 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
         $section = $configuration[$key] ?? [];
 
         return is_array($section) ? $section : [];
+    }
+
+    /** Imports four pages through the commands an operator runs, and gives the session. */
+    private function importPages(): string
+    {
+        $this->admin->table('pages')->insert([
+            ['id' => 43, 'title' => 'Fitting', 'body' => '<p>How to fit a plate.</p>', 'status' => 'ACTIVE'],
+            ['id' => 44, 'title' => 'Returns', 'body' => '<p>Thirty days.</p>', 'status' => 'ACTIVE'],
+        ]);
+        $options = ['--in-place' => true, '--dedicated' => true, '--only' => 'pages,translations', '--site-id' => (string) $this->siteId, '--locale-map' => 'fr_FR=fr', '--source-label' => 'voyager-same-database', '--actor-id' => (string) $this->actorId, '--json' => true];
+        [, $preview] = $this->launch('voyager-importer:import', $options);
+        [$exit, $executed] = $this->launch('voyager-importer:import', [...$options, '--execute' => true, '--force' => true, '--write-plan-digest' => self::text(data_get($preview, 'write_plan_digest'))]);
+        $this->assertSame(0, $exit, json_encode($executed, JSON_THROW_ON_ERROR));
+
+        return self::text(data_get($executed, 'session'));
+    }
+
+    /** @return list<array<string, mixed>> by id */
+    private function importedPages(bool $binned = true): array
+    {
+        return array_values(array_map(static fn (object $row): array => (array) $row, $this->admin->table((new Page)->getTable())->whereIn('name', ['About the plates', 'Edited by hand', 'Delivery', 'Fitting', 'Returns'])->when(! $binned, static fn ($pages) => $pages->whereNull('deleted_at'))->orderBy('id')->get()->all()));
     }
 
     /**
@@ -257,6 +483,21 @@ final class InPlaceMariaDbChildProcessTest extends InPlaceMariaDbTestCase
         $rows = [];
         foreach ($tables as $table) {
             $rows[$table] = array_values(array_map(static fn (object $row): array => get_object_vars($row), $this->admin->table($table)->orderBy('id')->get()->all()));
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, list<string>> every row outside the bin, apart from what an import records about itself */
+    private function liveRows(): array
+    {
+        $rows = [];
+        foreach (array_diff(array_keys($this->checksums()), array_map(TableName::resolve(...), self::BOOKKEEPING)) as $table) {
+            $live = $this->admin->table($table)
+                ->when($this->admin->getSchemaBuilder()->hasColumn($table, 'deleted_at'), static fn ($query) => $query->whereNull('deleted_at'))
+                ->get()->map(static fn (object $row): string => json_encode($row, JSON_THROW_ON_ERROR))->all();
+            sort($live);
+            $rows[$table] = $live;
         }
 
         return $rows;

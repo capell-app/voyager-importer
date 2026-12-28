@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\PublicRecords;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
@@ -98,6 +99,12 @@ final class ImportVoyagerTranslationsAction
                 $targetSite = $target instanceof Model ? $target->getAttribute('site_id') : null;
                 if (! $target instanceof Model || (! is_int($targetSite) && ! is_string($targetSite)) || (string) $targetSite !== (string) $options->siteId) {
                     throw new ImportRefusedException('The translated target is unavailable.');
+                }
+
+                if (PublicRecords::mustStayAsTheyAre($target)) {
+                    $counts->record('conflict', $group->count());
+
+                    continue;
                 }
 
                 $unmapped = 0;

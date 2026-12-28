@@ -9,6 +9,7 @@ use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Navigation\Models\Navigation;
+use Capell\Navigation\Support\NavigationItemList;
 use Capell\Tests\Fixtures\Models\User;
 use Capell\Tests\Support\Concerns\UsesIsolatedMigrationDatabase;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
@@ -68,7 +69,7 @@ it('imports nested menus with named route parameters and rolls them back', funct
         throw new LogicException('Expected a navigation item collection.');
     }
 
-    $items = $items->toArray();
+    $items = NavigationItemList::stored($items->toArray());
     expect(data_get($items, '0.label'))->toBe('Parent')
         ->and(data_get($items, '0.children.0.label'))->toBe('Child')
         ->and(data_get($items, '0.children.0.data.url'))->toBe('/fixture/child')
@@ -95,7 +96,7 @@ it('preserves external menu links as external navigation items', function (): vo
         throw new LogicException('Expected a navigation item collection.');
     }
 
-    $items = $items->toArray();
+    $items = NavigationItemList::stored($items->toArray());
     expect(data_get($items, '0.type'))->toBe('external_link')->and(data_get($items, '0.data.url'))->toBe('https://example.test/path');
 });
 
@@ -118,7 +119,7 @@ it('imports URL-less group items as anchor links instead of refusing the menu', 
         throw new LogicException('Expected a navigation item collection.');
     }
 
-    $items = $items->toArray();
+    $items = NavigationItemList::stored($items->toArray());
     expect(data_get($items, '0.data.url'))->toBe('#')->and(data_get($items, '0.children.0.data.url'))->toBe('/child');
 });
 
@@ -146,11 +147,11 @@ it('skips items with unavailable routes and their children only when unmapped da
         throw new LogicException('Expected a navigation item collection.');
     }
 
-    $items = $items->toArray();
+    $items = NavigationItemList::stored($items->toArray());
     expect($items)->toHaveCount(1)->and(data_get($items, '0.label'))->toBe('Kept');
 });
 
-it('refuses a menu whose key is held by a soft-deleted destination navigation', function (): void {
+it('imports a menu whose key only a menu in the bin has', function (): void {
     CapellCore::registerPackage('capell-app/navigation');
     CapellCore::getPackage('capell-app/navigation')->installed = true;
     NavigationMigrations::run();
@@ -162,8 +163,8 @@ it('refuses a menu whose key is held by a soft-deleted destination navigation', 
     $trashed = Navigation::query()->forceCreate(['key' => 'trashed', 'name' => 'Old', 'site_id' => $site->id, 'language_id' => $site->language_id, 'blueprint_id' => $blueprint->id, 'items' => []]);
     $trashed->delete();
 
-    expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--only' => 'menus', '--json' => true, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id]))->not->toBe(0);
-    expect(Navigation::query()->where('key', 'trashed')->exists())->toBeFalse()
+    expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--only' => 'menus', '--json' => true, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id]))->toBe(0);
+    expect(Navigation::query()->where('key', 'trashed')->exists())->toBeTrue()
         ->and(Navigation::onlyTrashed()->where('key', 'trashed')->count())->toBe(1);
 });
 
@@ -184,6 +185,6 @@ it('maps menu targets and reports unmapped icon classes without their values', f
         throw new LogicException('Expected a navigation item collection.');
     }
 
-    expect(data_get($items->toArray(), '0.data.target'))->toBe('_blank')
+    expect(data_get(NavigationItemList::stored($items->toArray()), '0.data.target'))->toBe('_blank')
         ->and($output)->toContain('menu_items:2:icon_class')->not->toContain('synthetic-icon-value');
 });

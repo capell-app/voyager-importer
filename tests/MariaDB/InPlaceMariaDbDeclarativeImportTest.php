@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Tests\MariaDB;
 
-use ArrayObject;
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
@@ -23,17 +22,12 @@ use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceMariaDbTestCase;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceSettingsProperty;
 use Capell\VoyagerImporter\Tests\Fixtures\InPlaceUnregisteredWidget;
-use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use LogicException;
-use Override;
-use RuntimeException;
-use Spatie\MediaLibrary\MediaCollections\Filesystem;
-use Spatie\MediaLibrary\MediaCollections\Models\Media as SpatieMedia;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -152,29 +146,30 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
         $this->assertSame(2, $admin->table(TableName::resolve('import_rollback_reports'))->count());
         $this->assertSame($source, $admin->table('settings')->orderBy('id')->get()->map(static fn (object $row): array => (array) $row)->all());
 
-        // Rolling back the global session removes the imported setting and leaves the pivot for the manual step it names.
-        $this->assertSame(1, $rolledBack->deleted);
+        // A setting has no bin, so an undo of the global session leaves it, and the pivot for the manual step it names.
+        $this->assertSame([0, ['setting' => 1]], [$rolledBack->deleted, $rolledBack->stays]);
         $this->assertSame([], $rolledBack->skipped);
-        $this->assertSame(0, InPlaceSettingsProperty::query()->where('group', 'fixture')->where('name', 'site_name')->count());
+        $this->assertSame(1, InPlaceSettingsProperty::query()->where('group', 'fixture')->where('name', 'site_name')->count());
         $this->assertSame(1, $admin->table($pivotTable)->where('role_id', $role->getKey())->where('permission_id', $permission->getKey())->count());
         $this->assertStringContainsString('permission:cache-reset', $manual);
 
-        // The import changed a global setting, so every cached site was marked stale, as was the rollback of it.
+        // The import changed a global setting and the undo bins a picture that names no site, so each marks every cached site.
         $this->assertSame([$siteId => 1, $otherSiteId => 1], $staleAfterImport);
-        $this->assertSame(2, $admin->table($staleTable)->where('reason', 'import_rollback')->count());
+        $staleAfterUndo = $admin->table($staleTable)->where('reason', 'import_rollback');
+        $this->assertSame([1, 1], [(clone $staleAfterUndo)->where('site_id', $siteId)->count(), (clone $staleAfterUndo)->where('site_id', $otherSiteId)->count()]);
         $this->assertNotSame([], $staleWriteLevels);
         $this->assertSame(array_fill(0, count($staleWriteLevels), [0, 0]), $staleWriteLevels);
         $this->assertSame('dedicated-process', data_get(ImportRollbackReport::query()->where('uuid', self::text(data_get($executed, 'rollback_reports.global')))->sole()->provenance, 'write_plan.execution_mode'));
 
-        // Rolling back the site session removes the imported media row and its stored file, never the source file.
+        // Undoing the site session puts the imported picture in the bin with its stored file, beside the source file.
         $this->assertSame(1, $siteRolledBack->deleted);
         $this->assertSame([], $siteRolledBack->skipped);
-        $this->assertSame(0, Media::query()->withoutGlobalScopes()->count());
+        $this->assertSame([1, 1], [Media::query()->withoutGlobalScopes()->count(), Media::query()->withoutGlobalScopes()->onlyTrashed()->count()]);
         $this->assertCount(count($filesBefore) + 1, $filesAfterImport);
-        $this->assertSame($filesBefore, Storage::disk('public')->allFiles());
+        $this->assertSame($filesAfterImport, Storage::disk('public')->allFiles());
     }
 
-    public function test_a_dedicated_rollback_attempts_every_purged_media_file_and_names_each_failure_in_one_exception(): void
+    public function test_a_dedicated_undo_puts_pictures_in_the_bin_and_keeps_their_files(): void
     {
         ['admin' => $admin, 'actor' => $actor] = InPlaceMariaDbFixture::create();
         $environment = InPlaceMariaDbFixture::environment();
@@ -200,59 +195,24 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
         $contributor = new InPlaceDeclarativeContributor(InPlaceMariaDbFixture::key($role), InPlaceMariaDbFixture::key($permission), $files[0], extraMedia: [$files[1]]);
         $actorId = InPlaceMariaDbFixture::key($actor);
         $targets = [InPlaceSettingsProperty::class, ImportedRolePermission::class, Media::class];
-        /** @var ArrayObject<int, mixed> $attempted */
-        $attempted = new ArrayObject;
 
-        [$failure, $imported] = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId, $actor, $mediaTable, $attempted): array {
+        [$undone, $imported] = InPlaceMariaDbFixture::dedicatedProcess(static function () use ($contributor, $actorId, $targets, $siteId, $actor, $mediaTable): array {
             $action = resolve(RunDeclarativeVoyagerImportAction::class);
             $preview = $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets);
             $executed = $action->handle($contributor, 'declarative-fixture', $siteId, $actorId, ['settings'], $targets, execute: true, digest: self::text(data_get($preview, 'write_plan_digest')));
             $imported = DB::table($mediaTable)->orderBy('id')->get(['id', 'disk'])->map(static fn (object $row): array => (array) $row)->all();
             $report = ImportRollbackReport::query()->where('uuid', self::text(data_get($executed, 'rollback_reports.site:' . $siteId)))->sole();
-            // Every stored file refuses removal, as a read-only or detached disk would.
-            app()->instance(Filesystem::class, new class(resolve(FilesystemFactory::class), $attempted) extends Filesystem
-            {
-                /** @param  ArrayObject<int, mixed>  $attempted */
-                public function __construct(FilesystemFactory $filesystem, private readonly ArrayObject $attempted)
-                {
-                    parent::__construct($filesystem);
-                }
 
-                #[Override]
-                public function removeAllFiles(SpatieMedia $media): void
-                {
-                    $this->attempted->append($media->getKey());
-
-                    throw new RuntimeException('synthetic removal failure');
-                }
-            });
-
-            try {
-                ExecuteImportRollbackAction::run($report, actor: $actor);
-            } catch (RuntimeException $runtimeException) {
-                return [$runtimeException, $imported];
-            } finally {
-                app()->forgetInstance(Filesystem::class);
-            }
-
-            return [null, $imported];
+            return [ExecuteImportRollbackAction::run($report, actor: $actor), $imported];
         });
 
         $this->assertCount(2, $imported);
-        $this->assertInstanceOf(RuntimeException::class, $failure);
-        $message = $failure->getMessage();
-        $this->assertStringStartsWith('The rollback has committed, but these purged media files could not be removed: ', $message);
-        $this->assertStringNotContainsString('synthetic removal failure', $message);
-        foreach ($imported as $row) {
-            $this->assertStringContainsString(sprintf('media %s on disk %s at ', (string) $row['id'], (string) $row['disk']), $message);
+        $this->assertSame([], $undone->skipped);
+        $this->assertSame(2, $undone->binned);
+        $this->assertSame(2, $admin->table($mediaTable)->whereNotNull('deleted_at')->count());
+        foreach (Media::query()->withoutGlobalScopes()->onlyTrashed()->get() as $picture) {
+            $this->assertTrue(Storage::disk('public')->exists($picture->getPathRelativeToRoot()));
         }
-
-        $this->assertSame(2, substr_count($message, 'RuntimeException'));
-        // Rollback walks its journal newest first, so the order is reversed; every file is still attempted once.
-        $this->assertEqualsCanonicalizing(array_map(static fn (array $row): mixed => $row['id'], $imported), $attempted->getArrayCopy());
-        $this->assertCount(2, $attempted);
-        // The purge itself committed before the files were attempted, so no media rows remain.
-        $this->assertSame(0, $admin->table($mediaTable)->count());
     }
 
     public function test_a_declarative_plan_naming_a_target_its_rollback_cannot_journal_is_refused_at_preview_by_class(): void
@@ -439,7 +399,7 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
             $afterRollback = [
                 'assigned' => DB::table($assignmentTable)->where('model_id', $importedId)->count(),
                 'setting' => (array) DB::table('capell_settings')->where('id', $settingId)->sole(),
-                'keys' => DB::table(TableName::resolve('import_source_keys'))->whereIn('entity_type', ['user_role', 'adopted_setting'])->count(),
+                'keys' => DB::table(TableName::resolve('import_source_keys'))->whereIn('entity_type', ['user_role', 'adopted_setting'])->pluck('entity_type')->all(),
             ];
 
             return [$executed, $afterImport, $rolledBack, $afterRollback, $import()];
@@ -466,15 +426,15 @@ final class InPlaceMariaDbDeclarativeImportTest extends InPlaceMariaDbTestCase
         $this->assertSame(1, $rolledBack->restored);
         $this->assertSame(2, $rolledBack->manualInstructions);
         // The imported super administrator assignment stays for the operator, and the adopted setting is back to its
-        // migration default, byte for byte, with both source keys removed.
-        $this->assertSame(['assigned' => 1, 'setting' => $settingBefore, 'keys' => 0], $afterRollback);
+        // migration default, byte for byte. What stays keeps its source key, so the same import knows it again.
+        $this->assertSame(['assigned' => 1, 'setting' => $settingBefore, 'keys' => ['user_role']], $afterRollback);
         // The actor's own assignment is untouched, and the role permission row the rollback cannot remove is still
         // there for the manual step it names.
         $this->assertSame($actorAssignments, $admin->table($assignmentTable)->where('model_id', $actorId)->count());
         $this->assertSame(1, $admin->table($pivotTable)->where('role_id', $role->getKey())->where('permission_id', $permission->getKey())->count());
 
         // A rerun after the rollback leaves the kept assignment as it is and imports the setting again instead of refusing
-        // on a mapping left behind.
+        // on a source key left behind.
         $this->assertSame(1, data_get($again, 'entities.user_role.skipped'));
         $this->assertSame(1, data_get($again, 'entities.adopted_setting.updated'));
     }

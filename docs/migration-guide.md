@@ -65,7 +65,7 @@ Preview is the default. It reports planned counts per entity and lists:
 - source roles that need a non-privileged mapping with `--role-map`;
 - `unmapped_columns`: page and post columns with content the importer does not map, such as Voyager's standard `excerpt`, `seo_title`, `meta_keywords` and `image`. Execution refuses on these. Map them with a contributor (see the [extension contracts](extension-contracts.md)), or pass `--skip-unmapped` to preview and site execution to import the rows and record the skipped field names in the session result;
 - `unmapped_locales`: source translation locales that site execution cannot place. Every page or post translation locale needs a `--locale-map` entry, even when the code is unchanged (`fr=fr`), and the destination needs that language. Add missing languages in Capell before the site execution;
-- `navigation_conflicts`: source menus whose key the destination site already uses. A fresh Capell install has its own `main` navigation, so a Voyager `main` menu conflicts until you rename or purge the destination navigation.
+- `navigation_conflicts`: source menus whose key the destination site already uses. A fresh Capell install has its own `main` navigation, so a Voyager `main` menu conflicts until you rename or delete the destination navigation. A navigation in the bin does not count.
 
 Global entities (users, roles and settings) and site-owned entities (pages, posts, translations, media, menus and redirects) cannot currently be selected in the same execution. The preview can inspect both; run separate executions in dependency order. When source locales need mapping, pass it to both preview and site execution, for example `--locale-map=fr_FR=fr`.
 
@@ -154,7 +154,7 @@ php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID t
 php artisan migration-assistant:rollback-execute "${SESSION_ID:?Set SESSION_ID to the import session}" --actor="${ACTOR_ID:?Set ACTOR_ID to the authorised user ID}"
 ```
 
-The report lists each recorded change: the record type, its ID, its site (or global) and whether the import created or updated it. Read the report first, then dry-run it, and only then execute it. Review the results: referenced rows may be soft-deleted or skipped. The rollback never removes a role assignment the import made, because one granted again by hand looks the same, unless the user or role the assignment connects no longer exists, for example because the rollback deleted it. It lists each one it keeps under the manual instructions, with any that give admin access first, and exits with code 3 while any remain, so remove the ones that should go, such as an imported administrator role, before you treat the rollback as finished.
+The report lists each recorded change: the record type, its ID, its site (or global) and whether the import created or updated it. Read the report first, then dry-run it, and only then execute it. The last command says how many pages go to the bin and how many stay, and asks first; a script adds `--force`. Review the results: pages somebody changed or uses stay and are named, and the others are in the bin. Imported people, roles, settings and other records without a bin stay, and the command lists them by number and kind; the same import uses them again. The rollback never removes a role assignment the import made either, because one granted again by hand looks the same. It lists each one it keeps under the manual instructions, with any that give admin access first, and exits with code 3 while anything remains, so remove the ones that should go, such as an imported administrator role, before you treat the rollback as finished.
 
 - Roll back a session before anyone edits the imported content. After that, restore the database dump from the freeze step instead.
 - Decide the rollback point and its time limit before the final run, and write it down.
@@ -191,9 +191,15 @@ contributor callbacks remain unsupported for in-place execution.
 
 Configure `voyager-importer.in_place.reader_connection` and
 `voyager-importer.in_place.writer_connection` as distinct connection profiles.
-The reader needs SELECT-only table grants. The writer needs table-level DML only
+The reader needs SELECT-only table grants. Give it SELECT on every Capell table: undoing an
+import reads who else uses a page or picture, and leaves in place, by name, what it cannot check. The writer needs table-level DML only
 on the actual settings destination and Migration Assistant storage, with SELECT
-on required host parent tables. Neither account may have global/schema grants,
+on required host parent tables. An import of pages, posts or translations also
+writes to Core's `site_domain_claim_locks`: give the writer SELECT, INSERT, UPDATE
+and DELETE on it, with your Capell table prefix in front, and leave these rights
+out for every other import. The reader needs SELECT on it too. Without them the import stops before it writes
+anything and names what is missing. An import of pages made with an earlier
+version can be undone once the writer has these rights. Neither account may have global/schema grants,
 roles, PUBLIC grants, grant options, routine/proxy privileges or DDL privileges.
 The reader also needs SELECT on `mysql.procs_priv`, `mysql.proxies_priv`,
 `mysql.roles_mapping` and `mysql.func`; registered native UDFs prevent execution.
@@ -259,7 +265,8 @@ refused for the same reasons.
 Roll back a dedicated import with
 `php artisan migration-assistant:rollback-execute <session> --actor=<id> --dedicated`.
 The rollback runs in the same kind of child, limited to the profiles the import
-recorded in its rollback report.
+recorded in its rollback report. One child shows what would go, the command asks, and a
+second child does it. With `--force` there is no question.
 
 Preview and execute use the same flags and explicit digest as above, adding
 `--dedicated`. Import `--only=users` separately with the same source label

@@ -22,7 +22,7 @@ use Spatie\Permission\Models\Role;
 
 uses(UsesIsolatedMigrationDatabase::class);
 
-it('imports contributor tables idempotently and rolls back only imported rows', function (): void {
+it('imports contributor tables idempotently, also after an undo, which leaves rows without a bin', function (): void {
     Schema::create('synthetic_imported_rows', static function (Blueprint $table): void {
         $table->id();
         $table->unsignedBigInteger('site_id');
@@ -53,7 +53,8 @@ it('imports contributor tables idempotently and rolls back only imported rows', 
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
         ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.tables.skipped'))->toBe(2);
     $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
-    expect($result->skipped)->toBe([])->and($result->deleted)->toBe(2)->and(FakeImportedTableRow::query()->count())->toBe(0);
+    expect($result->skipped)->toBe([])->and($result->stays)->toBe(['synthetic_imported_row' => 2]);
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)->and(FakeImportedTableRow::query()->count())->toBe(2);
 });
 
 it('refuses contributor rows with duplicate source identities', function (): void {

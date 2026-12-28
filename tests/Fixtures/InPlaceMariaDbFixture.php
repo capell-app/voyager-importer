@@ -166,7 +166,7 @@ final class InPlaceMariaDbFixture
         try {
             return self::protectedDefault(fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
         } catch (QueryException $queryException) {
-            throw new RuntimeException(json_encode(['safe_cause' => SafeFailureCause::describe($queryException), 'default_trace' => self::$lastDefaultTrace], JSON_THROW_ON_ERROR), $queryException->getCode(), $queryException);
+            throw new RuntimeException(json_encode(['safe_cause' => SafeFailureCause::describe($queryException), 'default_trace' => self::$lastDefaultTrace], JSON_THROW_ON_ERROR), previous: $queryException);
         }
     }
 

@@ -149,32 +149,38 @@ it('leaves execution refused when a legacy key matches no source row, until it i
         ->and(DB::table('import_source_keys')->count())->toBe(0);
 });
 
-it('journals role assignments so a rollback leaves none on the users and roles it removes', function (): void {
+it('leaves the people and roles of an import on an undo, and the same import uses them again', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->table('roles')->insert([['id' => 1, 'name' => 'seven-editor'], ['id' => 2, 'name' => 'seven-writer']]);
     $source->table('users')->insert(['id' => 1, 'name' => 'U1', 'email' => 'seven-1@example.test', 'password' => 'synthetic']);
     $source->table('user_roles')->insert([['user_id' => 1, 'role_id' => 1], ['user_id' => 1, 'role_id' => 2]]);
     $actor = followUpRollbackActor();
 
-    expect(Artisan::call('voyager-importer:import', followUpImport(['--only' => 'users,roles', '--actor-id' => (string) $actor->id])))->toBe(0);
+    $options = followUpImport(['--only' => 'users,roles', '--actor-id' => (string) $actor->id]);
+    $counts = static fn (): array => [User::query()->count(), Role::query()->count(), DB::table('model_has_roles')->count()];
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    $imported = $counts();
     $session = ImportSession::query()->where('uuid', followUpOutput()['session'])->firstOrFail();
     $report = ImportRollbackReport::query()->where('import_session_id', $session->id)->firstOrFail();
-    $imported = User::query()->where('email', 'seven-1@example.test')->firstOrFail();
+    $person = User::query()->where('email', 'seven-1@example.test')->firstOrFail();
 
     expect(data_get($report->summary, 'entities.model_has_roles.created'))->toBe(2)
-        ->and($imported->roles()->count())->toBe(2);
+        ->and($person->roles()->count())->toBe(2);
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
 
-    // The grants are never deleted as grants, but the user and roles they connect were created by the import and go
-    // with the rollback, and a grant left on them could pass a privilege to whatever reuses their keys.
-    expect($result->rejected)->toBeFalse()->and($result->skipped)->toBe([])
-        ->and($result->manualInstructions)->toBe(0)
-        ->and(DB::table('model_has_roles')->where('model_id', $imported->id)->count())->toBe(0)
-        ->and(Role::query()->whereIn('name', ['seven-editor', 'seven-writer'])->count())->toBe(0)
-        ->and($actor->fresh()?->hasRole('super_admin'))->toBeTrue();
+    // People and roles have no bin. The two grants are named one by one, because somebody may have given them again.
+    expect($result->rejected)->toBeFalse()
+        ->and($result->stays)->toEqualCanonicalizing(['user' => 1, 'role' => 2])
+        ->and($result->manualInstructions)->toBe(2)
+        ->and($counts())->toBe($imported);
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0, Artisan::output())
+        ->and($counts())->toBe($imported)
+        ->and($person->fresh()?->hasAllRoles(['seven-editor', 'seven-writer']))->toBeTrue();
 });
 
-it('previews navigation key conflicts, naming a key held only by a soft-deleted navigation', function (): void {
+it('previews navigation key conflicts, and lets a navigation in the bin hold no key', function (): void {
     followUpNavigation();
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert([['id' => 2, 'name' => 'main'], ['id' => 3, 'name' => 'footer'], ['id' => 4, 'name' => 'free']]);
@@ -185,12 +191,11 @@ it('previews navigation key conflicts, naming a key held only by a soft-deleted 
     expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--only' => 'menus', '--site-id' => (string) $site->id, '--json' => true]))->toBe(0);
 
     expect(data_get(followUpOutput(), 'navigation_conflicts'))->toBe([
-        ['source_id' => '2', 'key' => 'main', 'trashed' => false],
-        ['source_id' => '3', 'key' => 'footer', 'trashed' => true],
+        ['source_id' => '2', 'key' => 'main'],
     ]);
 });
 
-it('purges what a rollback created so the same menu can be imported again', function (): void {
+it('puts what an undo takes back in the bin, where it does not stop the same menu being imported again', function (): void {
     followUpNavigation();
     $source = VoyagerFixture::load('1.8.0');
     $source->table('menus')->insert(['id' => 2, 'name' => 'main']);
@@ -202,7 +207,7 @@ it('purges what a rollback created so the same menu can be imported again', func
     $session = ImportSession::query()->where('uuid', followUpOutput()['session'])->firstOrFail();
     $result = ExecuteImportRollbackAction::run(ImportRollbackReport::query()->where('import_session_id', $session->id)->firstOrFail(), actor: $actor);
 
-    expect($result->skipped)->toBe([])->and(Navigation::withTrashed()->where('key', 'main')->exists())->toBeFalse();
+    expect($result->skipped)->toBe([])->and(Navigation::onlyTrashed()->where('key', 'main')->count())->toBe(1);
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
         ->and(Navigation::query()->where('key', 'main')->where('site_id', $site->id)->count())->toBe(1);
 });
@@ -385,17 +390,16 @@ it('refuses to journal a role assignment when permission teams are on and the te
         ->toThrow(ImportRefusedException::class, 'team key');
 });
 
-it('requires the migration-assistant release that journals in-place role pairs and adopted settings', function (): void {
+it('requires the migration-assistant release that journals in-place role pairs and leaves public pages alone', function (): void {
     $root = dirname(__DIR__, 3);
     $required = data_get(capell_json_file_array($root . '/voyager-importer/composer.json'), 'require.capell-app/migration-assistant');
 
-    // 1.0.55 is the last migration-assistant release before in-place rollback reports journalled role pairs with
-    // their source keys and adopted settings; the release planner publishes it next as a patch, so the floor is that
-    // patch, not capell.json's declared version. An older release refuses in-place role pairs when signing the report.
+    // In-place rollback reports need 1.0.56 for journalled role pairs. The check that leaves public pages alone where
+    // changes wait for approval (PublicRecords) is newer: 1.0.61 does not have it, and the next release, 1.0.62, does.
     throw_unless(is_string($required), RuntimeException::class, 'voyager-importer must require capell-app/migration-assistant.');
 
-    expect(Semver::satisfies('1.0.55', $required))->toBeFalse()
-        ->and(Semver::satisfies('1.0.56', $required))->toBeTrue();
+    expect(Semver::satisfies('1.0.61', $required))->toBeFalse()
+        ->and(Semver::satisfies('1.0.62', $required))->toBeTrue();
 });
 
 it('reports a re-keyed collision on its own and fails, instead of counting it as forgotten', function (): void {

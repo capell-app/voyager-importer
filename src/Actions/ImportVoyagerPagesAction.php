@@ -14,6 +14,7 @@ use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\PublicRecords;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
@@ -36,9 +37,11 @@ final class ImportVoyagerPagesAction
         if (! in_array('pages', $source->tables, true)) {
             return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
         }
+
         if ($options->siteId === null || $session->target_type !== 'site' || $session->target_id !== $options->siteId) {
             throw new ImportRefusedException((string) __('capell-voyager-importer::commands.target_site_pages'));
         }
+
         $site = Site::query()->findOrFail($options->siteId);
         $targets = resolve(ResolveVoyagerLayoutTargetsAction::class)->handle($site, $options, false);
         $layout = $targets['layout'];
@@ -46,6 +49,7 @@ final class ImportVoyagerPagesAction
         if (! $layout instanceof Layout || ! $blueprint instanceof Blueprint) {
             throw new ImportRefusedException((string) __('capell-voyager-importer::commands.missing_prerequisites', ['missing' => implode(', ', resolve(ResolveVoyagerLayoutTargetsAction::class)->missing($site, $options, ['pages'], false))]));
         }
+
         $authors = resolve(ResolveVoyagerAuthorAction::class);
         foreach (DB::connection($source->connection)->table('pages')->orderBy('id')->cursor() as $item) {
             $row = (array) $item;
@@ -57,6 +61,7 @@ final class ImportVoyagerPagesAction
                 if ((! is_string($id) && ! is_int($id)) || ! is_string($title) || ($body !== null && ! is_string($body)) || ! is_string($status)) {
                     throw new ImportRefusedException('A source page is missing required fields.');
                 }
+
                 if (is_string($body) && str_contains($body, '/storage/')) {
                     $unmapped = 0;
                     $body = resolve(RewriteImportedVoyagerHtmlAction::class)->handle($body, $session, $source, $options, $unmapped);
@@ -64,10 +69,12 @@ final class ImportVoyagerPagesAction
                         $skippedFields[] = 'pages:' . $id . ':body: ' . $unmapped . ' unresolved media URL(s)';
                     }
                 }
+
                 $status = strtoupper(trim($status));
                 if (! in_array($status, ['ACTIVE', 'INACTIVE', 'PUBLISHED', 'PUBLISH', 'DRAFT', 'PENDING'], true)) {
                     throw new ImportRefusedException('A source page has an unsupported status.');
                 }
+
                 $pageLayout = $layout;
                 $templateMapped = false;
                 $template = $row['template'] ?? null;
@@ -75,12 +82,14 @@ final class ImportVoyagerPagesAction
                     if (! is_string($template)) {
                         throw new ImportRefusedException('A source template has an invalid value.');
                     }
+
                     $mappedLayout = resolve(ResolveVoyagerTemplateAction::class)->handle($template, $site->id);
                     if ($mappedLayout instanceof Layout) {
                         $pageLayout = $mappedLayout;
                         $templateMapped = true;
                     }
                 }
+
                 $columnMapper = resolve(MapVoyagerColumnsAction::class);
                 $custom = $columnMapper->handle('pages', $row, new Page);
                 foreach ($custom as $field => $value) {
@@ -91,40 +100,49 @@ final class ImportVoyagerPagesAction
                         if ($unmapped > 0) {
                             $skippedFields[] = 'pages:' . $id . ':' . $field . ': ' . $unmapped . ' unresolved media URL(s)';
                         }
+
                         if ($nonMedia > 0) {
                             $skippedFields[] = 'pages:' . $id . ':' . $field . ': ' . $nonMedia . ' non-media values skipped';
                         }
                     }
                 }
+
                 $author = $authors->handle('pages', $id, $row['author_id'] ?? null, new Page, $session, $source);
                 if ($author['report'] !== null) {
                     $skippedFields[] = $author['report'];
                 }
+
                 $description = $row['meta_description'] ?? null;
                 if ($description !== null && ! is_string($description)) {
                     throw new ImportRefusedException('A source page has an invalid meta description.');
                 }
+
                 $metaTitle = $row['meta_title'] ?? null;
                 if ($metaTitle !== null && ! is_string($metaTitle)) {
                     throw new ImportRefusedException('A source page has an invalid meta title.');
                 }
+
                 $customSources = $columnMapper->sourceColumns('pages');
                 foreach ($row as $field => $fieldValue) {
-                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ! ($field === 'template' && $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
+                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ($field !== 'template' || ! $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
                         if (! $options->skipUnmapped) {
                             throw new ImportRefusedException('Source page column "' . $field . '" has content that cannot yet be imported; use --skip-unmapped to report it instead.');
                         }
+
                         $skippedFields[] = 'pages:' . $id . ':' . $field;
                     }
                 }
+
                 $slug = $row['slug'] ?? null;
                 if ($slug !== null && (! is_string($slug) || ($slug !== '/' && preg_match('~\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\z~D', $slug) !== 1))) {
                     throw new ImportRefusedException('A source page has an invalid slug.');
                 }
+
                 $deleted = $row['deleted_at'] ?? null;
                 if ($deleted !== null && ! is_string($deleted)) {
                     throw new ImportRefusedException('A source page has an invalid deletion date.');
                 }
+
                 $data = ['title' => $title, 'body' => $body, 'status' => $status, 'deleted_at' => $deleted, 'publish' => $options->publishFromSourceStatus, 'site_id' => $site->id, 'language_id' => $site->language_id, 'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id, 'contributed' => $custom, ...$author['attributes']];
                 $key = $source->sourceKey((string) $id);
                 if ($deleted !== null) {
@@ -133,6 +151,7 @@ final class ImportVoyagerPagesAction
                         $changes[] = $urlChange;
                     }
                 }
+
                 $result = resolve(SourceKeyImporter::class)->import(
                     $session,
                     'page',
@@ -159,10 +178,17 @@ final class ImportVoyagerPagesAction
                 if ($result->outcome === 'conflict') {
                     continue;
                 }
+
                 $page = Page::query()->withoutGlobalScopes()->findOrFail($result->targetId);
+                if (PublicRecords::mustStayAsTheyAre($page)) {
+                    // The row of the page did not change. Its words or its address may have.
+                    continue;
+                }
+
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }
+
                 $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'meta' => ['description' => $description, ...($slug !== null ? ['slug' => $slug] : []), ...(array_key_exists('meta_title', $row) ? ['title' => $metaTitle] : [])]];
                 $translationResult = resolve(SourceKeyImporter::class)->import(
                     $session,
@@ -175,10 +201,12 @@ final class ImportVoyagerPagesAction
                 if ($translationResult->outcome === 'conflict') {
                     throw new ImportRefusedException('A destination page translation has changed.');
                 }
+
                 if (in_array($translationResult->outcome, ['created', 'updated'], true)) {
                     $translation = Translation::query()->withoutGlobalScopes()->findOrFail($translationResult->targetId);
                     $changes[] = new DatabaseRollbackChange($translation, $translationResult->beforeImage, $translationResult);
                 }
+
                 if (is_string($slug) && $deleted === null) {
                     $url = ImportVoyagerPageUrlAction::urlForSlug($slug);
                     $urlAction = resolve(ImportVoyagerPageUrlAction::class);

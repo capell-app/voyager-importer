@@ -37,10 +37,10 @@ final class VoyagerNavigationBridge
     }
 
     /**
-     * The menus already held on a site and language that this import does not own, by key.
+     * The keys of the menus on a site and language that this import does not own. A menu in the bin holds no key.
      *
      * @param  array<array-key, string>  $ownedIds
-     * @return array<string, array{live: bool, trashed: bool}>
+     * @return array<string, true>
      */
     public static function heldKeys(int $siteId, mixed $languageId, array $ownedIds): array
     {
@@ -48,23 +48,23 @@ final class VoyagerNavigationBridge
             return [];
         }
 
-        /** @var array<string, array{live: bool, trashed: bool}> $held */
+        /** @var array<string, true> $held */
         $held = [];
-        foreach (Navigation::query()->withTrashed()->where('site_id', $siteId)->where('language_id', $languageId)->get(['id', 'key', 'deleted_at']) as $navigation) {
+        foreach (Navigation::query()->where('site_id', $siteId)->where('language_id', $languageId)->get(['id', 'key']) as $navigation) {
             $key = $navigation->key;
             $navigationId = $navigation->getKey();
             if (! is_string($key) || ! is_int($navigationId) || in_array((string) $navigationId, $ownedIds, true)) {
                 continue;
             }
 
-            $held[$key] = ['live' => ($held[$key]['live'] ?? false) || $navigation->deleted_at === null, 'trashed' => ($held[$key]['trashed'] ?? false) || $navigation->deleted_at !== null];
+            $held[$key] = true;
         }
 
         return $held;
     }
 
     /**
-     * Saves one imported menu, refusing when a live or soft-deleted menu already holds its key.
+     * Saves one imported menu, refusing when another menu already holds its key. A menu in the bin does not.
      *
      * @param  array<string, mixed>  $attributes
      * @return Closure(Model): Model
@@ -82,10 +82,6 @@ final class VoyagerNavigationBridge
 
             if (! $navigation->exists && Navigation::query()->where('key', $attributes['key'])->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->exists()) {
                 throw new ImportRefusedException('A destination navigation already exists.');
-            }
-
-            if (! $navigation->exists && Navigation::onlyTrashed()->where('key', $attributes['key'])->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->exists()) {
-                throw new ImportRefusedException('A soft-deleted destination navigation holds this key; restore or purge it first.');
             }
 
             $navigation->forceFill($attributes)->save();

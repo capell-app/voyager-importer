@@ -107,7 +107,7 @@ final class WriteVoyagerPlannedRecordsAction
                         }
 
                         if ($target instanceof PageUrl) {
-                            $existing = PageUrl::query()->withoutGlobalScopes()->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->where('url', $attributes['url']);
+                            $existing = PageUrl::query()->withoutGlobalScopes()->whereNull('deleted_at')->where('site_id', $attributes['site_id'])->where('language_id', $attributes['language_id'])->where('url', $attributes['url']);
                             if ($target->exists) {
                                 $existing->whereKeyNot($target->getKey());
                             }

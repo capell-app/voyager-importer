@@ -105,6 +105,16 @@ it('drops a user avatar the destination cannot store and reports it as unmapped'
         ->and(User::query()->where('email', 'avatar@example.test')->exists())->toBeTrue();
 });
 
+it('imports no roles into an application that has roles of its own', function (): void {
+    config(['capell.install.mode' => 'embedded']);
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('roles')->insert(['id' => 1, 'name' => 'fixture-editor']);
+
+    expect(Artisan::call('voyager-importer:import', reviewFourOptions(['--only' => 'roles'])))->toBe(1)
+        ->and(Artisan::output())->toContain('Roles cannot be imported here')
+        ->and(Role::query()->where('name', 'fixture-editor')->exists())->toBeFalse();
+});
+
 it('imports duplicate permission keys once and maps every duplicate id to the same permission', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->table('roles')->insert(['id' => 1, 'name' => 'fixture-editor']);

@@ -34,7 +34,7 @@ use Illuminate\Support\Facades\Schema;
 final class InPlaceMariaDbDedicatedImportTest extends InPlaceMariaDbTestCase
 {
     /** Tables the import records its own session, mappings and rollback evidence in. */
-    private const array BOOKKEEPING = ['import_sessions', 'import_source_keys', 'database_source_labels', 'import_rollback_reports', 'import_rollback_audits'];
+    private const array BOOKKEEPING = ['import_sessions', 'import_source_keys', 'database_source_labels', 'import_rollback_reports', 'import_rollback_audits', 'site_domain_claim_locks'];
 
     public function test_a_dedicated_multi_entity_import_writes_only_its_planned_destination_tables_and_rolls_back_to_the_exact_prior_state(): void
     {
@@ -71,7 +71,7 @@ final class InPlaceMariaDbDedicatedImportTest extends InPlaceMariaDbTestCase
         $siteId = InPlaceMariaDbFixture::key($site);
         $environment = InPlaceMariaDbFixture::environment();
         $destinations = array_values(array_unique(array_map(static fn (string $class): string => (new $class)->getTable(), [Page::class, Translation::class, PageUrl::class, ContentGraphEdge::class])));
-        foreach ($destinations as $table) {
+        foreach (['capell_site_domain_claim_locks', ...$destinations] as $table) {
             $admin->statement(sprintf('GRANT INSERT, UPDATE, DELETE ON `%s`.`%s` TO %s', $environment->database, $table, $environment->writerAccountLiteral()));
         }
 
@@ -83,6 +83,9 @@ final class InPlaceMariaDbDedicatedImportTest extends InPlaceMariaDbTestCase
         $sources = ['pages', 'translations', 'settings', 'users'];
         $sourceBefore = $this->rows($admin, $sources);
         $before = self::checksums($admin, $environment->database);
+        $withBin = array_map(static fn (string $class): string => (new $class)->getTable(), [Page::class, Translation::class, PageUrl::class]);
+        $outsideBin = static fn (): array => array_map(static fn (string $table): string => $admin->table($table)->whereNull('deleted_at')->orderBy('id')->get()->toJson(), $withBin);
+        $liveBefore = $outsideBin();
         $options = VoyagerImportOptions::fromArray(['only' => ['pages', 'translations'], 'site_id' => $siteId, 'locale_map' => ['fr_FR' => 'fr']]);
         $actorId = InPlaceMariaDbFixture::key($actor);
 
@@ -122,14 +125,15 @@ final class InPlaceMariaDbDedicatedImportTest extends InPlaceMariaDbTestCase
         $this->assertSame([], array_values(array_intersect($changed, $sources)));
         $this->assertSame($sourceBefore, $this->rows($admin, $sources));
 
-        // Rolling back restores every destination table exactly; only the evidence of the run remains.
+        // Undoing leaves every destination table as it was, apart from the pages that wait in the bin with their words.
         $this->assertSame([], $rolledBack->skipped);
         $this->assertGreaterThanOrEqual(2, $rolledBack->deleted);
         $final = self::checksums($admin, $environment->database);
-        $restored = array_diff_key($final, array_flip($bookkeeping));
-        $this->assertSame(array_diff_key($before, array_flip($bookkeeping)), $restored);
+        $this->assertSame([], array_values(array_diff(array_keys(array_diff_assoc($final, $before)), $bookkeeping, $withBin)));
+        $this->assertEquals($liveBefore, $outsideBin());
         $this->assertSame($sourceBefore, $this->rows($admin, $sources));
-        $this->assertSame(0, Page::query()->withoutGlobalScopes()->whereIn('name', ['About the plates', 'Delivery'])->count());
+        $this->assertSame(2, Page::query()->withoutGlobalScopes()->onlyTrashed()->whereIn('name', ['About the plates', 'Delivery'])->count());
+        $this->assertSame(2, Page::query()->withoutGlobalScopes()->whereIn('name', ['About the plates', 'Delivery'])->count());
     }
 
     /**

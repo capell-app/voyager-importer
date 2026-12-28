@@ -9,6 +9,7 @@ use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\PublicRecords;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Illuminate\Support\Facades\DB;
 
@@ -35,6 +36,11 @@ final class DeactivateImportedVoyagerUrlAction
         $url = PageUrl::query()->withoutGlobalScopes()->whereKey($targetId)->firstOrFail();
         $data = ['url' => $url->url, 'site_id' => $url->site_id, 'language_id' => $url->language_id,
             'pageable_type' => $url->pageable_type, 'pageable_id' => $url->pageable_id, 'status' => false];
+        if (PublicRecords::mustRefuse($url, PageUrl::class, $data)) {
+            // The page stays on the site until somebody takes it down, and so does its address.
+            return null;
+        }
+
         $result = resolve(SourceKeyImporter::class)->import(
             $session,
             $entity,

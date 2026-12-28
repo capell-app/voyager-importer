@@ -427,7 +427,7 @@ final class ImportVoyagerCommand extends Command
             }
 
             if ($navigationConflicts !== []) {
-                $this->warn((string) __('capell-voyager-importer::commands.navigation_conflicts_preview', ['conflicts' => implode(', ', array_map(static fn (array $conflict): string => $conflict['key'] . ($conflict['trashed'] ? ' (soft-deleted)' : ''), $navigationConflicts))]));
+                $this->warn((string) __('capell-voyager-importer::commands.navigation_conflicts_preview', ['conflicts' => implode(', ', array_map(static fn (array $conflict): string => $conflict['key'], $navigationConflicts))]));
             }
 
             if ($unmappedLocales !== []) {

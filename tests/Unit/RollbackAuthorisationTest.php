@@ -11,7 +11,6 @@ use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\Tests\Fixtures\Models\User;
 use Capell\VoyagerImporter\Tests\Fixtures\RollbackDenyingPagePolicy;
-use Capell\VoyagerImporter\Tests\Fixtures\RollbackDenyingRolePolicy;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerFixture;
 use Capell\VoyagerImporter\Tests\Fixtures\VoyagerTestValues;
 use Illuminate\Auth\Access\Gate as AccessGate;
@@ -52,7 +51,7 @@ function rollbackImportSession(array $options): ImportSession
     return ImportSession::query()->where('uuid', VoyagerTestValues::sessionUuid(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR)))->firstOrFail();
 }
 
-it('rolls back imported settings and roles, which have no policy, for an authorised global administrator', function (): void {
+it('undoes an import of settings and roles, which have no policy, and leaves both for the same import', function (): void {
     $source = VoyagerFixture::load('1.8.0');
     $source->table('settings')->insert(['id' => 2, 'key' => 'site.title', 'type' => 'text', 'value' => 'Fixture title']);
     $source->table('roles')->insert(['id' => 1, 'name' => 'fixture-editor']);
@@ -64,8 +63,11 @@ it('rolls back imported settings and roles, which have no policy, for an authori
     $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
 
     expect($result->rejected)->toBeFalse()->and($result->skipped)->toBe([])
-        ->and(Role::query()->where('name', 'fixture-editor')->exists())->toBeFalse()
-        ->and(SettingsProperty::query()->where('group', 'site')->where('name', 'title')->exists())->toBeFalse();
+        ->and($result->stays)->toEqualCanonicalizing(['role' => 1, 'setting' => 2]);
+
+    rollbackImportSession(['--only' => 'roles,settings', '--actor-id' => (string) $actor->id]);
+    expect(Role::query()->where('name', 'fixture-editor')->count())->toBe(1)
+        ->and(SettingsProperty::query()->where('group', 'site')->where('name', 'title')->count())->toBe(1);
 });
 
 it('still refuses a rollback that a record policy denies', function (): void {
@@ -81,20 +83,7 @@ it('still refuses a rollback that a record policy denies', function (): void {
     $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
 
     expect($result->rejected)->toBeTrue()
-        ->and(Page::query()->where('name', 'Guarded page')->exists())->toBeTrue();
-});
-
-it('refuses a role rollback that a Shield-style role policy denies', function (): void {
-    $source = VoyagerFixture::load('1.8.0');
-    $source->table('roles')->insert(['id' => 1, 'name' => 'fixture-guarded-role']);
-    $actor = rollbackAuthorisedActor();
-    $session = rollbackImportSession(['--only' => 'roles', '--actor-id' => (string) $actor->id]);
-    Gate::policy(Role::class, RollbackDenyingRolePolicy::class);
-
-    $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
-
-    expect($result->rejected)->toBeTrue()
-        ->and(Role::query()->where('name', 'fixture-guarded-role')->exists())->toBeTrue()
+        ->and(Page::query()->where('name', 'Guarded page')->exists())->toBeTrue()
         ->and(data_get($result->skipped, '0.reason'))->toBe('unauthorized');
 });
 

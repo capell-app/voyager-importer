@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Capell\VoyagerImporter\Support;
 
+use Capell\Core\Enums\Install\InstallMode;
 use Capell\Core\Facades\CapellCore;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportDestinationAction;
 use Capell\MigrationAssistant\Contracts\DatabaseImportSessionExecutor;
 use Capell\MigrationAssistant\Data\DatabaseImportWritePlan;
 use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
@@ -74,6 +76,10 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
 
         $options = VoyagerImportOptions::fromArray($session->resolution_map);
         $only = $options->only;
+        if (in_array('roles', $only, true) && InstallMode::isEmbedded()) {
+            throw new ImportRefusedException('Roles cannot be imported here, because this application has roles of its own. Import the other entities, then give people a role under People in Capell.');
+        }
+
         resolve(RefuseLegacyVoyagerSourceKeysAction::class)->handle($session);
         if (array_diff($only, ['users', 'roles', 'settings', 'media', 'pages', 'posts', 'translations', 'menus', 'redirects', 'tables']) !== [] || ((array_intersect($only, ['media', 'pages', 'posts', 'translations', 'menus', 'redirects']) !== [] || (in_array('tables', $only, true) && $options->siteId !== null)) && array_intersect($only, ['users', 'roles', 'settings']) !== [])) {
             throw new ImportRefusedException('Selected entities are not yet supported for execution.');
@@ -129,10 +135,13 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 $manualAssignments = [];
                 $permissionTable = config('permission.table_names.role_has_permissions');
                 $permissionTable = is_string($permissionTable) && $permissionTable !== '' ? $permissionTable : 'role_has_permissions';
+
                 $roleKey = config('permission.column_names.role_pivot_key');
                 $roleKey = is_string($roleKey) && $roleKey !== '' ? $roleKey : 'role_id';
+
                 $permissionKey = config('permission.column_names.permission_pivot_key');
                 $permissionKey = is_string($permissionKey) && $permissionKey !== '' ? $permissionKey : 'permission_id';
+
                 $rolePairs = [];
                 $adminMenusExcluded = 0;
                 $unmappedFields = [];
@@ -560,6 +569,10 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 }
 
                 $warnings = resolve(ResolveVoyagerPackageSkipsAction::class)->warnings($packageSkips);
+                if (DescribeImportDestinationAction::keepsImportsApart() && array_intersect(['pages', 'posts', 'translations'], $only) !== []) {
+                    $warnings[] = (string) __('capell-voyager-importer::commands.waits_for_approval');
+                }
+
                 $quietTranslationsSaved = false;
                 foreach ($changes as $change) {
                     if ($change->model instanceof Translation) {

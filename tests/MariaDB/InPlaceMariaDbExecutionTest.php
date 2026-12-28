@@ -39,7 +39,7 @@ final class InPlaceMariaDbExecutionTest extends InPlaceMariaDbTestCase
             ->and($source->table('settings')->orderBy('id')->get()->toJson())->toBe($before);
     }
 
-    public function test_previews_without_writes_then_imports_reruns_and_rolls_back_only_its_actual_configured_destination(): void
+    public function test_previews_without_writes_then_imports_reruns_and_uses_its_setting_again_after_an_undo(): void
     {
         ['source' => $source, 'writer' => $writer, 'actor' => $actor] = InPlaceMariaDbFixture::create();
         $before = $source->table('settings')->orderBy('id')->get()->toJson();
@@ -64,11 +64,15 @@ final class InPlaceMariaDbExecutionTest extends InPlaceMariaDbTestCase
             ->and($writer->table('capell_settings')->count())->toBe(1)
             ->and($source->table('settings')->orderBy('id')->get()->toJson())->toBe($before);
         $rollback = InPlaceMariaDbFixture::rollback($report, $actor);
-        expect($rollback->deleted)->toBe(1)
+        // A setting has no bin, so it stays with its source key, and the same import finds it again.
+        expect([$rollback->deleted, $rollback->stays])->toBe([0, ['setting' => 1]])
             ->and($rollback->skipped)->toBe([])
-            ->and($writer->table('capell_settings')->count())->toBe(0)
+            ->and($writer->table('capell_settings')->count())->toBe(1)
             ->and($source->table('settings')->orderBy('id')->get()->toJson())->toBe($before)
-            ->and($writer->table(TableName::resolve('import_source_keys'))->where('source_identity', $manifest->sourceIdentity)->count())->toBe(0);
+            ->and($writer->table(TableName::resolve('import_source_keys'))->where('source_identity', $manifest->sourceIdentity)->count())->toBe(1)
+            ->and(InPlaceMariaDbFixture::invoke('voyager-importer:import', $options))->toBe(0)
+            ->and(data_get(InPlaceMariaDbFixture::decode(InPlaceMariaDbFixture::output()), 'entities.settings.skipped'))->toBe(1)
+            ->and($writer->table('capell_settings')->count())->toBe(1);
     }
 
     public function test_refuses_physical_storage_alias_drift_after_preview_before_any_execution_writes(): void

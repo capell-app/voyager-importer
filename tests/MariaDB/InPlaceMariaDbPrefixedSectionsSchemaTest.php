@@ -14,7 +14,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 
 /**
- * An in-place upgrade installs Content Sections into a database whose Capell tables carry a prefix. MariaDB rejects
+ * An in-place upgrade installs Layout Builder's sections into a database whose Capell tables carry a prefix. MariaDB rejects
  * identifiers over 64 characters (error 1059), so the sections indexes must use deterministic prefixed names.
  */
 final class InPlaceMariaDbPrefixedSectionsSchemaTest extends InPlaceMariaDbTestCase
@@ -28,7 +28,7 @@ final class InPlaceMariaDbPrefixedSectionsSchemaTest extends InPlaceMariaDbTestC
         $this->assertSame(InPlaceMariaDbFixture::environment()->database, $admin->getDatabaseName());
         $this->assertSame('capell_sections', TableName::resolve('sections'));
 
-        $migrations = dirname(__DIR__, 3) . '/content-sections/database/migrations/';
+        $migrations = dirname(__DIR__, 3) . '/layout-builder/database/migrations/';
         foreach (['2026_05_10_190844_01_create_sections_table.php', '2026_08_28_000003_change_section_visibility_to_datetime.php'] as $file) {
             $migration = require $migrations . $file;
             $this->assertInstanceOf(Migration::class, $migration);

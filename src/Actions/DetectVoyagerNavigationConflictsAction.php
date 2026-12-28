@@ -13,14 +13,14 @@ use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Lists the source menus whose navigation key is already held in the destination site, by a live navigation or by
- * a soft-deleted one. Execution refuses on both, so a preview names them first. Keys are not customer data, so they
- * are safe to show. A navigation this importer created earlier is updated in place and is not a conflict.
+ * Lists the source menus whose navigation key is already held in the destination site. Execution refuses on these, so
+ * a preview names them first. Keys are not customer data, so they are safe to show. A navigation this importer created
+ * earlier is updated in place and is not a conflict, and neither is one in the bin.
  */
 final class DetectVoyagerNavigationConflictsAction
 {
     /**
-     * @return list<array{source_id: string, key: string, trashed: bool}>
+     * @return list<array{source_id: string, key: string}>
      */
     public function handle(Connection $source, int $siteId, ?DatabaseSourceManifest $manifest = null): array
     {
@@ -60,7 +60,7 @@ final class DetectVoyagerNavigationConflictsAction
                 continue;
             }
 
-            $conflicts[] = ['source_id' => (string) $id, 'key' => $name, 'trashed' => ! $held[$name]['live']];
+            $conflicts[] = ['source_id' => (string) $id, 'key' => $name];
         }
 
         return $conflicts;
