@@ -8,6 +8,9 @@ use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 
 final readonly class VoyagerTranslationGroup
 {
+    /** The translated Voyager fields that have a place in Capell. */
+    public const array COLUMNS = ['title', 'body', 'slug'];
+
     public function __construct(
         public string $table,
         public string $foreignKey,
@@ -23,7 +26,7 @@ final readonly class VoyagerTranslationGroup
 
     public function add(string $column, string $value): self
     {
-        if (($column === 'title' && $this->hasTitle) || ($column === 'body' && $this->hasBody) || ($column === 'slug' && $this->hasSlug) || ! in_array($column, ['title', 'body', 'slug'], true)) {
+        if (($column === 'title' && $this->hasTitle) || ($column === 'body' && $this->hasBody) || ($column === 'slug' && $this->hasSlug) || ! in_array($column, self::COLUMNS, true)) {
             throw new ImportRefusedException('A Voyager translation contains an unsupported or duplicate field.');
         }
         if ($column === 'slug' && preg_match('~\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\z~D', $value) !== 1) {

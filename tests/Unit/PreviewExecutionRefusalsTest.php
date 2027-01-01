@@ -25,12 +25,12 @@ function unmappedPreview(array $options): array
 function unmappedSource(): void
 {
     $source = VoyagerFixture::load('1.8.0');
-    foreach (['excerpt', 'meta_keywords', 'image'] as $column) {
+    foreach (['headline', 'meta_keywords', 'image'] as $column) {
         $source->statement('ALTER TABLE pages ADD COLUMN ' . $column . ' TEXT');
     }
-    $source->statement('ALTER TABLE posts ADD COLUMN seo_title TEXT');
-    $source->table('pages')->insert(['id' => 1, 'title' => 'About', 'body' => '<p>About</p>', 'status' => 'ACTIVE', 'excerpt' => 'Short summary', 'meta_keywords' => '', 'image' => null]);
-    $source->table('posts')->insert(['id' => 1, 'title' => 'Article', 'body' => '<p>Article</p>', 'status' => 'PUBLISHED', 'seo_title' => 'Article title']);
+    $source->statement('ALTER TABLE posts ADD COLUMN meta_keywords TEXT');
+    $source->table('pages')->insert(['id' => 1, 'title' => 'About', 'body' => '<p>About</p>', 'status' => 'ACTIVE', 'headline' => 'Short summary', 'meta_keywords' => '', 'image' => null]);
+    $source->table('posts')->insert(['id' => 1, 'title' => 'Article', 'body' => '<p>Article</p>', 'status' => 'PUBLISHED', 'meta_keywords' => 'one, two']);
 }
 
 it('lists the page and post columns with content that execution would refuse', function (): void {
@@ -39,14 +39,14 @@ it('lists the page and post columns with content that execution would refuse', f
 
     $result = unmappedPreview(['--only' => 'pages,posts', '--site-id' => (string) $site->id]);
 
-    expect($result['unmapped_columns'] ?? null)->toBe(['pages.excerpt', 'posts.seo_title']);
+    expect($result['unmapped_columns'] ?? null)->toBe(['pages.headline', 'posts.meta_keywords']);
 });
 
 it('limits the unmapped columns to the selected entities and omits them with --skip-unmapped', function (): void {
     unmappedSource();
     $site = Site::factory()->create();
 
-    expect(unmappedPreview(['--only' => 'pages', '--site-id' => (string) $site->id])['unmapped_columns'] ?? null)->toBe(['pages.excerpt'])
+    expect(unmappedPreview(['--only' => 'pages', '--site-id' => (string) $site->id])['unmapped_columns'] ?? null)->toBe(['pages.headline'])
         ->and(unmappedPreview(['--only' => 'pages,posts', '--site-id' => (string) $site->id, '--skip-unmapped' => true]))->not->toHaveKey('unmapped_columns')
         ->and(unmappedPreview(['--only' => 'settings']))->not->toHaveKey('unmapped_columns');
 });
@@ -58,9 +58,9 @@ it('refuses execution on a column the preview reported and imports it with --ski
     Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
     $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--json' => true];
 
-    expect(unmappedPreview(['--only' => 'pages', '--site-id' => (string) $site->id])['unmapped_columns'] ?? null)->toBe(['pages.excerpt'])
+    expect(unmappedPreview(['--only' => 'pages', '--site-id' => (string) $site->id])['unmapped_columns'] ?? null)->toBe(['pages.headline'])
         ->and(Artisan::call('voyager-importer:import', $options))->toBe(1)
-        ->and(Artisan::output())->toContain('"excerpt"');
+        ->and(Artisan::output())->toContain('"headline"');
 
     expect(Artisan::call('voyager-importer:import', [...$options, '--skip-unmapped' => true]))->toBe(0);
     $result = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
@@ -87,4 +87,18 @@ it('lists translation locales that have no mapping or no destination language', 
 
     Language::factory()->create(['code' => 'de']);
     expect(unmappedPreview(['--only' => 'translations', '--site-id' => (string) $site->id, '--locale-map' => 'fr=fr,de=de']))->not->toHaveKey('unmapped_locales');
+});
+
+it('says on the screen what came over and what stayed behind', function (): void {
+    // Bug caught: without --json a finished import named its session only, and what was left out went unnoticed.
+    unmappedSource();
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+
+    expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--skip-unmapped' => true]))->toBe(0);
+    $output = Artisan::output();
+    expect($output)->toMatch('/pages\\s*\\|\\s*1\\s*\\|/')
+        ->and($output)->toContain('pages:1:headline')
+        ->and($output)->not->toContain('Short summary');
 });

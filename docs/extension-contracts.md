@@ -19,7 +19,7 @@ final class ExampleVoyagerImportContributor implements \Capell\VoyagerImporter\C
 
     public function settings(): array
     {
-        return ['site.title' => 'general.site_name'];
+        return ['site.title' => 'legacy.site_title'];
     }
 
     public function templates(): array
@@ -60,7 +60,7 @@ app()->tag([ExampleVoyagerTableImportContributor::class], \Capell\VoyagerImporte
 
 Implement `VoyagerImportContributor` and tag its container binding with `VoyagerContributorRegistry::TAG`.
 
-`columns()` maps `source_table.column` to an existing, unprotected destination column for pages or posts. `settings()` maps a source key to a destination `group.name` or to a name within the source group. `templates()` maps a source template to a layout key on the destination site. Duplicate mappings and unavailable destinations fail the import. Mapped JSON column values can rewrite imported media paths.
+`columns()` maps `source_table.column` to an existing, unprotected destination column for pages or posts. `settings()` maps a source key to a destination `group.name` or to a name within the source group. The destination has to be a name of your own that does not exist yet: a setting that is already stored, as each setting of Capell is, refuses the whole run. `templates()` maps a source template to a layout key on the destination site. Duplicate mappings and unavailable destinations fail the import. Mapped JSON column values can rewrite imported media paths.
 
 Existing `tables()` declarations continue to describe inventory mappings. To import rows, also implement `VoyagerTableImportContributor::tableImports()` and return `VoyagerTableImportDefinition` objects. Each definition supplies the source table, one or more source identity columns, the destination Eloquent model, a source-column-to-attribute map, whether the rows belong to a site, and optional converters keyed by source column. Converters receive the source value and a `VoyagerSourceKeyResolver`, and must return a scalar or null. A converter for a foreign key column calls `$resolver->resolve('page', $value)` (entity types `page`, `post`, `user`, `role`, `permission` and `setting`) to get the id of the Capell record imported from that source id, or `null` when it has not been imported. Import the referenced entities in the same or an earlier run; `--only` runs entities before contributed tables, so `--only=pages,tables` resolves page ids. Identity columns must contain strings or integers and uniquely identify source rows.
 

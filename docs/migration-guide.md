@@ -58,12 +58,14 @@ Inventory lists which optional Voyager columns and tables exist (the schema shap
 php artisan voyager-importer:import --connection=voyager --source-label=customer-a-2026 --only=users,roles,settings,media,pages,posts,translations,menus,redirects --site-id=1 --post-url-prefix=/articles --json
 ```
 
+Add `--source-url=https://www.example.com`, with the address of the old site, to the preview and to the site execution. Voyager's editor stores pictures in a text under that full address, and only this option tells the import that they are the site's own.
+
 Preview is the default. It reports planned counts per entity and lists:
 
 - `missing_prerequisites`, if a layout or blueprint key does not exist on the target site (pass `--page-layout`, `--page-blueprint`, `--article-layout` or `--article-blueprint`);
 - destination URL conflicts (resolve them, or pass `--url-conflict=skip` to import those rows without the URL);
 - source roles that need a non-privileged mapping with `--role-map`;
-- `unmapped_columns`: page and post columns with content the importer does not map, such as Voyager's standard `excerpt`, `seo_title`, `meta_keywords` and `image`. Execution refuses on these. Map them with a contributor (see the [extension contracts](extension-contracts.md)), or pass `--skip-unmapped` to preview and site execution to import the rows and record the skipped field names in the session result;
+- `unmapped_columns`: page and post columns with content the importer does not map, such as Voyager's standard `meta_keywords` and `image`. Search title, search description and `excerpt` come along: a page's from `meta_title` and `meta_description`, a post's from `seo_title` and `meta_description`. Execution refuses on these. Map them with a contributor (see the [extension contracts](extension-contracts.md)), or pass `--skip-unmapped` to preview and site execution to import the rows and record the skipped field names in the session result;
 - `unmapped_locales`: source translation locales that site execution cannot place. Every page or post translation locale needs a `--locale-map` entry, even when the code is unchanged (`fr=fr`), and the destination needs that language. Add missing languages in Capell before the site execution;
 - `navigation_conflicts`: source menus whose key the destination site already uses. A fresh Capell install has its own `main` navigation, so a Voyager `main` menu conflicts until you rename or delete the destination navigation. A navigation in the bin does not count.
 
@@ -78,6 +80,8 @@ php artisan voyager-importer:import --connection=voyager --source-label=customer
 
 Execution needs `--execute`, `--only`, `--source-label` and interactive confirmation. Add `--force` for unattended runs and for the `production`, `prod` and `live` environments. Imported pages and posts are drafts unless you pass `--publish-from-source-status`.
 
+The import stops at the first file it cannot bring: a document such as a PDF, an SVG picture, a file over the size limit or one that is gone. Pass `--skip-unmapped` to leave such files out and have each named in the result. The page keeps the old address, which works while the file stays in the public storage folder.
+
 If a run fails, read the `Cause:` line and fix the cause. If a session was created, find it in Migration Assistant and set `SESSION_ID` to its UUID before resuming it:
 
 ```bash
@@ -89,6 +93,8 @@ If the command was refused before a session was created, correct the cause and r
 ### 4. Re-run to prove it is stable
 
 Run the same execution again. An unchanged source reports no created or updated rows, only skipped ones.
+
+Words that somebody changed in Capell since the first run stay as they are. The result names each of these pages under `unmapped_fields`, and the rest of the import goes on.
 
 ### 5. Custom Voyager BREADs
 
@@ -162,11 +168,12 @@ The report lists each recorded change: the record type, its ID, its site (or glo
 ## What is not imported
 
 - Custom tables and their rows, unless you write a contributor. Orders, products and similar data stay in place.
+- The site's name, description and logo. Voyager keeps them as settings such as `site.title`. The import stores those rows under the same names for your own code, and nothing in Capell reads them. Enter the name and logo on the site in Capell.
 - Voyager's admin menu, permission groups and category relationships.
 - Voyager's own screens and BREAD definitions, other than as input to `voyager-importer:make-resource`.
 - Setting values read by inventory (inventory reports keys only; settings are imported in execution).
 - Page images, unless mapped or explicitly skipped with `--skip-unmapped`. Source files must be on the local `public` disk; media replacement is refused.
-- Unmapped locales and unrecognised translation fields, which fail the import.
+- Translated fields other than the title, text and slug, which fail the import unless `--skip-unmapped` is passed. Unmapped locales always fail it.
 - Activity-log entries and host translation-save listeners for quietly saved users and translations.
 
 ## Troubleshooting

@@ -30,13 +30,18 @@ final class RewriteImportedVoyagerJsonAction
         }
 
         $nonMedia = $this->nonMediaListValues($decoded);
-        $host = resolve(VoyagerMediaReferences::class)->sourceHost(DB::connection($source->connection));
+        $host = resolve(VoyagerMediaReferences::class)->sourceHost(DB::connection($source->connection), $options->sourceHost);
         $paths = $this->paths($decoded, $host);
         $urls = [];
         foreach ($paths as $path) {
             $mapping = DB::table(TableName::resolve('import_source_keys'))->where('site_scope', 'site:' . $options->siteId)
                 ->where('source_environment', $session->source_environment)->where('entity_type', 'media')
                 ->where('source_key_hash', hash('sha256', $source->sourceKey((string) $path)))->first();
+            if ($mapping === null && $options->skipUnmapped) {
+                // The old address stays in the text and is counted for the result.
+                continue;
+            }
+
             if ($mapping === null || $mapping->target_class !== Media::class) {
                 throw new ImportRefusedException('A JSON media reference has not been imported.');
             }

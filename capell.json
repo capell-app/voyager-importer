@@ -148,11 +148,11 @@
             },
             {
                 "question": "Will it bring my users across?",
-                "answer": "Yes, in a separate run that also moves roles and settings. Password hashes are copied unchanged. Privileged Voyager roles such as administrator are refused until you map them to a lower role."
+                "answer": "Yes, in a separate run that also moves their roles. Password hashes are copied unchanged. Privileged Voyager roles such as administrator are refused until you map them to a lower role."
             },
             {
                 "question": "Can I undo an import?",
-                "answer": "Yes, for a real run. A developer rolls its session back from the command line, as a user holding the rollback permission, which super admins lack by default. Records edited since the import are skipped, and the report lists permission and settings changes to undo by hand."
+                "answer": "Yes, for a real run. A developer rolls its session back from the command line, as a super admin or another user holding the rollback permission. Records edited since the import are skipped, and the report lists permission and settings changes to undo by hand."
             },
             {
                 "question": "Does it import custom tables such as products?",
@@ -164,6 +164,11 @@
             }
         ],
         "screenshots": [
+            {
+                "path": "docs/screenshots/voyager-importer-close-up.webp",
+                "alt": "Pages list with two imported pages, both held as drafts.",
+                "caption": "Pages brought from Voyager arrive as drafts for you to review."
+            },
             {
                 "path": "docs/screenshots/voyager-imported-pages.png",
                 "alt": "The Capell Pages list with two pages imported from a Voyager database, both marked as drafts",

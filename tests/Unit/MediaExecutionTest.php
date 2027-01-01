@@ -264,6 +264,33 @@ it('removes a newly created binary when the creation callback throws', function 
     }
 });
 
+it('leaves out a document and a lost picture on request, and still brings the page and its other picture', function (): void {
+    // Bug caught: one link to a PDF, or one picture deleted years ago, stopped every page from coming over.
+    Storage::fake('public');
+    config(['media-library.disk_name' => 'public']);
+    Storage::disk('public')->put('images/test.png', VoyagerTestValues::png());
+    Storage::disk('public')->put('files/prices.pdf', "%PDF-1.4\n%synthetic\n");
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('pages')->insert(['id' => 105, 'title' => 'Prices', 'body' => '<img src="/storage/images/test.png"><a href="/storage/files/prices.pdf">Prices</a><img src="/storage/images/lost.png">', 'status' => 'DRAFT']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'media,pages', '--site-id' => (string) $site->id, '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(1)
+        ->and(Artisan::output())->toContain('--skip-unmapped')
+        ->and(Page::query()->where('name', 'Prices')->exists())->toBeFalse();
+
+    expect(Artisan::call('voyager-importer:import', [...$options, '--skip-unmapped' => true]))->toBe(0);
+    $result = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    $page = Page::query()->where('name', 'Prices')->firstOrFail();
+    $content = Translation::query()->where('translatable_type', $page->getMorphClass())->where('translatable_id', $page->id)->firstOrFail()->content;
+    $media = Media::query()->where('model_type', $site->getMorphClass())->where('model_id', $site->id)->sole();
+    expect(data_get($result, 'entities.media.created'))->toBe(1)
+        ->and(data_get($result, 'entities.media.skipped'))->toBe(2)
+        ->and(json_encode(data_get($result, 'unmapped_fields'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))->toContain('pages:105:file left out')
+        ->and($content)->toContain($media->getUrl(), '/storage/files/prices.pdf');
+});
+
 it('does not treat ordinary JSON list values as media paths', function (): void {
     $this->app->tag([FakeVoyagerContributor::class], VoyagerContributorRegistry::TAG);
     Schema::table('pages', static function (Illuminate\Database\Schema\Blueprint $table): void {
@@ -323,6 +350,34 @@ it('reports unresolved storage URLs even when JSON slashes are escaped', functio
     Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
     expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--json' => true]))->toBe(0)
         ->and(Artisan::output())->toContain('pages:100:hero', '1 unresolved media URL');
+});
+
+it('brings the pictures Voyager stored with the full address of the old site', function (): void {
+    // Bug caught: Voyager's editor writes full addresses, so these pictures stayed on the old server.
+    Storage::fake('public');
+    config(['media-library.disk_name' => 'public']);
+    Storage::disk('public')->put('images/test.png', VoyagerTestValues::png());
+    $source = VoyagerFixture::load('1.8.0');
+    $source->table('pages')->insert(['id' => 106, 'title' => 'Full address', 'body' => '<img src="https://old.example.test/storage/images/test.png"><img src="https://elsewhere.example.test/storage/images/other.png">', 'status' => 'DRAFT']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--source-url' => 'https://Old.example.test/', '--connection' => 'voyager_fixture', '--only' => 'media,pages', '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'planned.media'))->toBe(1);
+
+    expect(Artisan::call('voyager-importer:import', [...$options, '--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--site-id' => (string) $site->id]))->toBe(0);
+    $page = Page::query()->where('name', 'Full address')->firstOrFail();
+    $content = Translation::query()->where('translatable_type', $page->getMorphClass())->where('translatable_id', $page->id)->firstOrFail()->content;
+    $media = Media::query()->where('model_type', $site->getMorphClass())->where('model_id', $site->id)->sole();
+    expect($content)->toContain($media->getUrl(), 'https://elsewhere.example.test/storage/images/other.png')
+        ->and($content)->not->toContain('old.example.test');
+});
+
+it('refuses a source address that is no web address', function (): void {
+    VoyagerFixture::load('1.8.0');
+    expect(Artisan::call('voyager-importer:import', ['--connection' => 'voyager_fixture', '--source-url' => 'old.example.test', '--only' => 'media']))->toBe(1)
+        ->and(Artisan::output())->toContain('--source-url');
 });
 
 it('counts a missing default avatar as skipped in media execution', function (): void {

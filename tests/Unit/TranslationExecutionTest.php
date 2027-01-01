@@ -7,6 +7,7 @@ use Capell\Core\Models\Language;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
@@ -100,6 +101,32 @@ it('rewrites storage URLs in translated body content', function (): void {
     expect($translation->content)->toBe('<img src="' . $media->getUrl() . '">');
 });
 
+it('brings a translated page although Voyager translated more fields than Capell has a place for', function (): void {
+    // Bug caught: Voyager stores a row for every translatable field, so one search title refused all translations.
+    $db = VoyagerFixture::load('1.8.0');
+    $db->table('pages')->insert(['id' => 117, 'title' => 'Source', 'body' => 'Content', 'status' => 'DRAFT']);
+    $db->table('translations')->insert([
+        ['id' => 1, 'table_name' => 'pages', 'column_name' => 'title', 'foreign_key' => 117, 'locale' => 'fr_FR', 'value' => 'Titre'],
+        ['id' => 2, 'table_name' => 'pages', 'column_name' => 'slug', 'foreign_key' => 117, 'locale' => 'fr_FR', 'value' => ''],
+        ['id' => 3, 'table_name' => 'pages', 'column_name' => 'meta_keywords', 'foreign_key' => 117, 'locale' => 'fr_FR', 'value' => ''],
+        ['id' => 4, 'table_name' => 'pages', 'column_name' => 'seo_title', 'foreign_key' => 117, 'locale' => 'fr_FR', 'value' => 'synthetic-private-value'],
+    ]);
+    $site = Site::factory()->for(Language::factory()->default())->create();
+    $language = Language::factory()->create(['code' => 'fr']);
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages,translations', '--site-id' => (string) $site->id, '--locale-map' => 'fr_FR=fr', '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(1)
+        ->and(Artisan::output())->toContain('--skip-unmapped')
+        ->and(Page::query()->where('name', 'Source')->exists())->toBeFalse();
+
+    expect(Artisan::call('voyager-importer:import', [...$options, '--skip-unmapped' => true]))->toBe(0);
+    $output = Artisan::output();
+    expect(data_get(json_decode($output, true, flags: JSON_THROW_ON_ERROR), 'unmapped_fields'))->toContain('translations:pages:117:seo_title')
+        ->and($output)->not->toContain('synthetic-private-value')
+        ->and(Translation::query()->where('language_id', $language->id)->where('title', 'Titre')->exists())->toBeTrue();
+});
+
 it('counts translations for unsupported tables without exposing their values', function (): void {
     $db = VoyagerFixture::load('1.8.0');
     $db->table('translations')->insert([
@@ -111,6 +138,28 @@ it('counts translations for unsupported tables without exposing their values', f
     $output = Artisan::output();
     expect(data_get(json_decode($output, true, flags: JSON_THROW_ON_ERROR), 'entities.translations.skipped'))->toBe(2)
         ->and($output)->toContain('menu_items', 'categories')->not->toContain('synthetic-sensitive-value');
+});
+
+it('keeps a translation and its address that were changed here, and finishes the import', function (): void {
+    $db = VoyagerFixture::load('1.8.0');
+    $db->table('pages')->insert(['id' => 116, 'title' => 'Source', 'body' => 'Content', 'status' => 'DRAFT']);
+    $db->table('translations')->insert([
+        ['id' => 1, 'table_name' => 'pages', 'column_name' => 'title', 'foreign_key' => 116, 'locale' => 'fr_FR', 'value' => 'Titre'],
+        ['id' => 2, 'table_name' => 'pages', 'column_name' => 'slug', 'foreign_key' => 116, 'locale' => 'fr_FR', 'value' => 'titre'],
+    ]);
+    $site = Site::factory()->for(Language::factory()->default())->create();
+    $language = Language::factory()->create(['code' => 'fr']);
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages,translations', '--site-id' => (string) $site->id, '--locale-map' => 'fr_FR=fr', '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    $translation = Translation::query()->where('language_id', $language->id)->where('title', 'Titre')->firstOrFail();
+    $translation->forceFill(['title' => 'Meilleur titre'])->saveQuietly();
+    PageUrl::query()->where('language_id', $language->id)->where('url', '/titre')->firstOrFail()->forceFill(['url' => '/meilleur-titre'])->save();
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0, Artisan::output())
+        ->and($translation->refresh()->title)->toBe('Meilleur titre')
+        ->and(PageUrl::query()->where('language_id', $language->id)->where('url', '/meilleur-titre')->exists())->toBeTrue()
+        ->and(PageUrl::query()->where('language_id', $language->id)->where('url', '/titre')->exists())->toBeFalse();
 });
 
 it('discovers media referenced only in translated content', function (): void {

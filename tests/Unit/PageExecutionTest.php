@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Enums\CapellPermission;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Page;
@@ -46,6 +47,26 @@ it('imports a page with its content and skips it on a repeated execution', funct
     expect($translation->title)->toBe('Synthetic page')->and($translation->content)->toBe('<p>Example content</p>');
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
         ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.pages.skipped'))->toBe(1);
+});
+
+it('brings pages in unpublished for somebody who may write on the site but not publish', function (): void {
+    // Bug caught: the import never asked whether this person may publish, so their pages went live.
+    VoyagerFixture::load('1.8.0')->table('pages')->insert(['id' => 44, 'title' => 'Written by an author', 'body' => '<p>Fixture</p>', 'status' => 'PUBLISHED']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    foreach (['Create:Page', 'Update:Page', CapellPermission::PublishPage->name()] as $right) {
+        Permission::findOrCreate($right, 'web');
+    }
+
+    $writer = Role::findOrCreate('writer', 'web');
+    $writer->syncPermissions(['Create:Page', 'Update:Page']);
+    $author = User::factory()->createOne();
+    $author->assignRoleForSite($site, $writer);
+
+    expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--actor-id' => (string) $author->id, '--publish-from-source-status' => true, '--json' => true]))->toBe(0)
+        ->and(Artisan::output())->toContain('may write on this site but not publish')
+        ->and(Page::query()->withoutGlobalScopes()->where('name', 'Written by an author')->sole()->isDraftSentinel())->toBeTrue();
 });
 
 it('rolls back the created page and its translation', function (): void {
@@ -117,6 +138,28 @@ it('preserves the source slug and actor when saving the imported translation', f
         ->and(PageUrl::query()->where('pageable_type', $page->getMorphClass())->where('pageable_id', $page->id)->value('url'))->toBe('/synthetic-url');
 });
 
+it('keeps the day a published page went live, and never hides one behind a date still to come', function (): void {
+    // Bug caught: every page and post of the old site was dated the day of the import.
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE pages ADD COLUMN created_at TEXT');
+    $source->table('pages')->insert([
+        ['id' => 71, 'title' => 'Old page', 'body' => 'A', 'status' => 'ACTIVE', 'created_at' => '2019-03-14 09:30:00'],
+        ['id' => 72, 'title' => 'Zero date', 'body' => 'B', 'status' => 'ACTIVE', 'created_at' => '0000-00-00 00:00:00'],
+        ['id' => 73, 'title' => 'Future date', 'body' => 'C', 'status' => 'ACTIVE', 'created_at' => now()->addYear()->toDateTimeString()],
+        ['id' => 74, 'title' => 'Old draft', 'body' => 'D', 'status' => 'INACTIVE', 'created_at' => '2019-03-14 09:30:00'],
+    ]);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    $page = static fn (string $name): Page => Page::query()->where('name', $name)->firstOrFail();
+    expect($page('Old page')->visible_from?->toDateString())->toBe('2019-03-14')
+        ->and($page('Zero date')->visible_from?->isToday())->toBeTrue()
+        ->and($page('Future date')->visible_from?->isToday())->toBeTrue()
+        ->and(PublishSentinel::isDraftValue($page('Old draft')->visible_from))->toBeTrue();
+});
+
 it('leaves public pages alone where changes wait for approval, and brings new ones unpublished', function (): void {
     // Bug caught: a second import changed, or took down, pages that visitors read, without the approval the site asks for.
     $source = VoyagerFixture::load('1.8.0');
@@ -184,7 +227,8 @@ it('preserves Voyager publication states and soft deletion', function (): void {
         ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.pages.skipped'))->toBe(3);
 });
 
-it('preserves locally edited page translations rather than reporting a successful import', function (): void {
+it('keeps words that were changed here, says so, and still brings the other pages', function (): void {
+    // Bug caught: one corrected sentence in Capell stopped every later run of the import.
     $source = VoyagerFixture::load('1.8.0');
     $source->table('pages')->insert(['id' => 54, 'title' => 'Conflict fixture', 'body' => 'Original', 'status' => 'DRAFT']);
     $site = Site::factory()->create();
@@ -195,8 +239,11 @@ it('preserves locally edited page translations rather than reporting a successfu
     $translation = Translation::query()->where('title', 'Conflict fixture')->firstOrFail();
     $translation->forceFill(['content' => 'Local edit'])->save();
     $source->table('pages')->where('id', 54)->update(['body' => 'Source edit']);
-    expect(Artisan::call('voyager-importer:import', $options))->toBe(1)
-        ->and($translation->refresh()->content)->toBe('Local edit');
+    $source->table('pages')->insert(['id' => 60, 'title' => 'Written since', 'body' => 'New', 'status' => 'DRAFT']);
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and(json_encode(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'unmapped_fields'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))->toContain('pages:54:text')
+        ->and($translation->refresh()->content)->toBe('Local edit')
+        ->and(Page::query()->where('name', 'Written since')->exists())->toBeTrue();
 });
 
 it('refuses a mixed global and site import until their source identities are separated', function (): void {
@@ -364,4 +411,19 @@ it('refuses a source row with legacy alias-based provenance instead of duplicati
     ]);
     expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--json' => true]))->toBe(1)
         ->and(Page::query()->where('name', 'Legacy fixture')->exists())->toBeFalse();
+});
+
+it('does not bin a page whose words were changed here', function (): void {
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE pages ADD COLUMN deleted_at TEXT');
+    $source->table('pages')->insert(['id' => 54, 'title' => 'Conflict fixture', 'body' => 'Original', 'status' => 'PUBLISHED']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->default()->create();
+    Layout::factory()->create(['site_id' => $site->id, 'default' => true]);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'pages', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    Translation::query()->where('title', 'Conflict fixture')->firstOrFail()->forceFill(['content' => 'Local edit'])->save();
+    $source->table('pages')->where('id', 54)->update(['deleted_at' => '2024-01-01 00:00:00']);
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    expect(Page::query()->withTrashed()->where('name', 'Conflict fixture')->sole()->trashed())->toBeFalse();
 });

@@ -52,6 +52,7 @@ Voyager Importer is an **Available** Capell package in the **Capell Operations**
 - `DiscoverVoyagerMediaAction`
 - `EnsureVoyagerUserEmailSafeAction`
 - `ExecuteInPlaceVoyagerSettingsAction`
+- `HasImportedVoyagerPageBeenEditedAction`
 - `ImportVoyagerContributorTablesAction`
 - `ImportVoyagerMediaAction`
 - `ImportVoyagerMenusAction`

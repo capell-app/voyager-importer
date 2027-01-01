@@ -394,12 +394,12 @@ it('requires the migration-assistant release that journals in-place role pairs a
     $root = dirname(__DIR__, 3);
     $required = data_get(capell_json_file_array($root . '/voyager-importer/composer.json'), 'require.capell-app/migration-assistant');
 
-    // In-place rollback reports need 1.0.56 for journalled role pairs. The check that leaves public pages alone where
-    // changes wait for approval (PublicRecords) is newer: 1.0.61 does not have it, and the next release, 1.0.62, does.
+    // In-place rollback reports need 1.0.56 for journalled role pairs, and PublicRecords needs 1.0.62. An import that
+    // another system ran keeps files and publication rights as of the release after that one, 1.0.63.
     throw_unless(is_string($required), RuntimeException::class, 'voyager-importer must require capell-app/migration-assistant.');
 
-    expect(Semver::satisfies('1.0.61', $required))->toBeFalse()
-        ->and(Semver::satisfies('1.0.62', $required))->toBeTrue();
+    expect(Semver::satisfies('1.0.62', $required))->toBeFalse()
+        ->and(Semver::satisfies('1.0.63', $required))->toBeTrue();
 });
 
 it('reports a re-keyed collision on its own and fails, instead of counting it as forgotten', function (): void {

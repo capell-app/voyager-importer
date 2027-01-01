@@ -53,10 +53,17 @@
         ]
     },
     {
-        "claim": "User accounts with their roles, and settings, move in a separate run.",
+        "claim": "User accounts with their roles move in a separate run.",
         "evidence": [
             "src/Console/ImportVoyagerCommand.php",
             "src/Data/VoyagerImportOptions.php"
+        ]
+    },
+    {
+        "claim": "Voyager's settings stay behind.",
+        "evidence": [
+            "src/Actions/ResolveVoyagerSettingKeyAction.php",
+            "src/Support/VoyagerDbImportExecutor.php"
         ]
     },
     {

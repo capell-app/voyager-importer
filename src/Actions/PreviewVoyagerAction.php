@@ -14,7 +14,7 @@ final class PreviewVoyagerAction
     /** @param list<string> $only
      * @return array<string, int>
      */
-    public function handle(Connection $connection, array $only = []): array
+    public function handle(Connection $connection, array $only = [], ?string $sourceHost = null): array
     {
         $schema = $connection->getSchemaBuilder();
         $counts = [];
@@ -30,7 +30,7 @@ final class PreviewVoyagerAction
                     }
                 }
             } elseif ($entity === 'media') {
-                $counts[$entity] = count(resolve(DiscoverVoyagerMediaAction::class)->handle($connection));
+                $counts[$entity] = count(resolve(DiscoverVoyagerMediaAction::class)->handle($connection, sourceHost: $sourceHost));
             } elseif (! $schema->hasTable($entity)) {
                 $counts[$entity] = 0;
             } elseif ($entity === 'menus') {

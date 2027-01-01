@@ -53,9 +53,17 @@ it('imports and rolls back a published post when Blog is enabled', function (): 
     if (! Schema::hasTable('articles')) {
         (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
     }
+    if (! Schema::hasColumn('articles', 'author_id')) {
+        (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_12_09_000001_add_author_id_to_articles_table.php')->up();
+    }
 
     $source = VoyagerFixture::load('1.8.0');
-    $source->table('posts')->insert(['id' => 20, 'title' => 'Synthetic article', 'body' => '<p>Article body</p>', 'status' => 'PUBLISHED']);
+    foreach (['seo_title', 'meta_description', 'excerpt', 'featured'] as $column) {
+        $source->statement('ALTER TABLE posts ADD COLUMN ' . $column . ' TEXT');
+    }
+
+    // Bug caught: what a post says about itself in search results was refused, and could only be left behind.
+    $source->table('posts')->insert(['id' => 20, 'title' => 'Synthetic article', 'body' => '<p>Article body</p>', 'status' => 'PUBLISHED', 'seo_title' => 'Title for search', 'meta_description' => 'Words for search', 'excerpt' => 'A short summary', 'featured' => 0]);
     $site = Site::factory()->create();
     Blueprint::factory()->page()->create(['key' => 'article']);
     Layout::factory()->create(['site_id' => $site->id, 'key' => 'article']);
@@ -69,7 +77,10 @@ it('imports and rolls back a published post when Blog is enabled', function (): 
     expect(data_get($output, 'entities.posts.created'))->toBe(1);
     $session = ImportSession::query()->where('uuid', VoyagerTestValues::sessionUuid($output))->firstOrFail();
     $article = Article::query()->where('name', 'Synthetic article')->firstOrFail();
-    expect(Translation::query()->where('translatable_type', $article->getMorphClass())->where('translatable_id', $article->id)->firstOrFail()->content)->toBe('<p>Article body</p>');
+    expect($article->getAttribute('author_id'))->toBeNull();
+    expect(Translation::query()->where('translatable_type', $article->getMorphClass())->where('translatable_id', $article->id)->firstOrFail())
+        ->content->toBe('<p>Article body</p>')
+        ->meta->toMatchArray(['title' => 'Title for search', 'description' => 'Words for search', 'summary' => 'A short summary']);
     expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
         ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'entities.posts.skipped'))->toBe(1);
     $result = ExecuteImportRollbackAction::run($session->rollbackReports()->firstOrFail(), actor: $actor);
@@ -95,4 +106,51 @@ it('uses the supplied source post URL prefix to avoid page URL collisions', func
     expect(Artisan::call('voyager-importer:import', $options))->toBe(1);
     expect(Artisan::call('voyager-importer:import', [...$options, '--post-url-prefix' => '/articles']))->toBe(0)
         ->and(PageUrl::query()->where('url', '/articles/fixture')->where('site_id', $site->id)->where('status', true)->exists())->toBeTrue();
+});
+
+it('keeps the date readers know a published post by', function (): void {
+    CapellCore::registerPackage('capell-app/blog');
+    CapellCore::getPackage('capell-app/blog')->installed = true;
+    BlogModelRegistrar::register();
+    app()->bind(PublicRenderDataContributorRegistry::class, static fn (): PublicRenderDataContributorRegistry => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
+    if (! Schema::hasTable('articles')) {
+        (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
+    }
+
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE posts ADD COLUMN created_at TEXT');
+    $source->table('posts')->insert(['id' => 22, 'title' => 'Old news', 'body' => 'Content', 'status' => 'PUBLISHED', 'created_at' => '2018-06-02 08:00:00']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->create(['key' => 'article']);
+    Layout::factory()->create(['site_id' => $site->id, 'key' => 'article']);
+    expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'posts', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true]))->toBe(0)
+        ->and(Article::query()->where('name', 'Old news')->firstOrFail()->getPublishDate()?->toDateString())->toBe('2018-06-02');
+});
+
+it('does not bin a post whose words were changed here', function (): void {
+    CapellCore::registerPackage('capell-app/blog');
+    CapellCore::getPackage('capell-app/blog')->installed = true;
+    BlogModelRegistrar::register();
+    app()->bind(PublicRenderDataContributorRegistry::class, static fn (): PublicRenderDataContributorRegistry => new PublicRenderDataContributorRegistry([], resolve(ExtensionContributionReceiptRegistry::class)));
+    if (! Schema::hasTable('articles')) {
+        (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
+    }
+
+    if (! Schema::hasColumn('articles', 'author_id')) {
+        (require dirname(__DIR__, 3) . '/blog/database/migrations/2026_12_09_000001_add_author_id_to_articles_table.php')->up();
+    }
+
+    $source = VoyagerFixture::load('1.8.0');
+    $source->statement('ALTER TABLE posts ADD COLUMN deleted_at TEXT');
+    $source->table('posts')->insert(['id' => 54, 'title' => 'Conflict article', 'body' => 'Original', 'status' => 'PUBLISHED']);
+    $site = Site::factory()->create();
+    Blueprint::factory()->page()->create(['key' => 'article']);
+    Layout::factory()->create(['site_id' => $site->id, 'key' => 'article']);
+    $options = ['--execute' => true, '--force' => true, '--source-label' => 'fixture', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'posts', '--site-id' => (string) $site->id, '--publish-from-source-status' => true, '--json' => true];
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0);
+    Translation::query()->where('title', 'Conflict article')->firstOrFail()->forceFill(['content' => 'Local edit'])->save();
+    $source->table('posts')->where('id', 54)->update(['deleted_at' => '2024-01-01 00:00:00']);
+
+    expect(Artisan::call('voyager-importer:import', $options))->toBe(0)
+        ->and(Article::query()->where('name', 'Conflict article')->exists())->toBeTrue();
 });

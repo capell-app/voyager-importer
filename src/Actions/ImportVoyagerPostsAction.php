@@ -20,6 +20,7 @@ use Capell\VoyagerImporter\Bridges\VoyagerBlogBridge;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Data\VoyagerPageImportResult;
+use Capell\VoyagerImporter\Support\VoyagerPublicationDate;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -29,7 +30,16 @@ use Throwable;
 final class ImportVoyagerPostsAction
 {
     /** Source columns the importer writes itself; any other non-empty column needs a contributor mapping or --skip-unmapped. */
-    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
+    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'author_id', 'deleted_at', 'created_at', 'updated_at', 'seo_title', 'meta_description', 'excerpt'];
+
+    /** What a post says about itself in search results and lists. Capell keeps it with the words of the post. */
+    private const array WORDS_AROUND = ['title' => 'seo_title', 'description' => 'meta_description', 'summary' => 'excerpt'];
+
+    /** Voyager writes 0 into every post that is not a featured one, which is not content. */
+    public static function isUnset(string $field, mixed $value): bool
+    {
+        return $value === null || $value === '' || ($field === 'featured' && in_array($value, [0, '0', false], true));
+    }
 
     public function handle(ImportSession $session, DatabaseSourceManifest $source, VoyagerImportOptions $options): VoyagerPageImportResult
     {
@@ -121,7 +131,7 @@ final class ImportVoyagerPostsAction
 
                 $customSources = $columnMapper->sourceColumns('posts');
                 foreach ($row as $field => $fieldValue) {
-                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ($field !== 'template' || ! $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
+                    if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ($field !== 'template' || ! $templateMapped) && ! self::isUnset($field, $fieldValue)) {
                         if (! $options->skipUnmapped) {
                             throw new ImportRefusedException('A source post has content that cannot yet be imported safely.');
                         }
@@ -146,6 +156,15 @@ final class ImportVoyagerPostsAction
 
                 $data = ['title' => $title, 'body' => $body, 'status' => $status, 'deleted_at' => $deleted, 'publish' => $options->publishFromSourceStatus, 'site_id' => $site->id, 'language_id' => $site->language_id, 'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id, 'contributed' => $custom, ...$author['attributes']];
                 $key = $source->sourceKey((string) $id);
+                // Not part of the compared data: a page that came over before this date was kept stays as it is.
+                $createdAt = $row['created_at'] ?? null;
+                if ($deleted !== null && resolve(HasImportedVoyagerPageBeenEditedAction::class)->handle($session, 'post', $key, $site->id, $article::class)) {
+                    $counts->record('conflict');
+                    $skippedFields[] = 'posts:' . $id . ':kept (deleted on the old site, changed in Capell)';
+
+                    continue;
+                }
+
                 if ($deleted !== null) {
                     $urlChange = resolve(DeactivateImportedVoyagerUrlAction::class)->handle($session, $key, 'post-url', $site->id);
                     if ($urlChange !== null) {
@@ -159,18 +178,24 @@ final class ImportVoyagerPostsAction
                     $key,
                     $data,
                     $article::class,
-                    static function (Model $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author): Model {
+                    static function (Model $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author, $createdAt): Model {
+                        $page->forceFill(['site_id' => $site->id, 'blueprint_id' => $blueprint->id]);
                         $page->forceFill([
                             ...$custom,
                             ...$author['attributes'],
                             'uuid' => $page->exists ? $page->uuid : (string) Str::uuid(),
                             'name' => $title, 'site_id' => $site->id,
                             'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id,
-                            'visible_from' => $options->publishFromSourceStatus && in_array($status, ['ACTIVE', 'PUBLISHED', 'PUBLISH'], true)
-                                ? ($page->exists && ! PublishSentinel::isDraftValue($page->visible_from) ? $page->visible_from : now())
+                            'visible_from' => $options->publishFromSourceStatus && in_array($status, ['ACTIVE', 'PUBLISHED', 'PUBLISH'], true) && ! PublicRecords::importerMayNotPublish($page)
+                                ? ($page->exists && ! PublishSentinel::isDraftValue($page->visible_from) ? $page->visible_from : VoyagerPublicationDate::from($createdAt))
                                 : PublishSentinel::draftValue(),
                             'deleted_at' => $deleted,
                         ])->save();
+
+                        // A new post without an author is signed by whoever makes it. This one was only brought here.
+                        if ($page->wasRecentlyCreated && $author['attributes'] === [] && $page->getAttribute('author_id') !== null) {
+                            $page->forceFill(['author_id' => null])->saveQuietly();
+                        }
 
                         return $page;
                     },
@@ -190,7 +215,8 @@ final class ImportVoyagerPostsAction
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }
 
-                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, ...($slug !== null ? ['meta' => ['slug' => $slug]] : [])];
+                $meta = [...($slug !== null ? ['slug' => $slug] : []), ...self::wordsAround($row)];
+                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, ...($meta !== [] ? ['meta' => $meta] : [])];
                 $translationResult = resolve(SourceKeyImporter::class)->import(
                     $session,
                     'post-translation',
@@ -200,7 +226,10 @@ final class ImportVoyagerPostsAction
                     static fn (Translation $translation): Translation => resolve(SaveImportedVoyagerTranslationAction::class)->handle($translation, $translationData, $page, $session->user_id),
                 );
                 if ($translationResult->outcome === 'conflict') {
-                    throw new ImportRefusedException('A destination post translation has changed.');
+                    // Somebody has worked on these words here. They stay, and the rest of the import goes on.
+                    $skippedFields[] = 'posts:' . $id . ':text kept (changed in Capell)';
+
+                    continue;
                 }
 
                 if (in_array($translationResult->outcome, ['created', 'updated'], true)) {
@@ -243,5 +272,16 @@ final class ImportVoyagerPostsAction
         }
 
         return new VoyagerPageImportResult($counts->toArray(), $changes, $skippedFields);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $row
+     * @return array<string, string>
+     */
+    private static function wordsAround(array $row): array
+    {
+        $words = array_map(static fn (string $column): mixed => $row[$column] ?? null, self::WORDS_AROUND);
+
+        return array_filter($words, static fn (mixed $value): bool => is_string($value) && trim($value) !== '');
     }
 }

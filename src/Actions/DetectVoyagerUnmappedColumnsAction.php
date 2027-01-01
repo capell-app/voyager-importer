@@ -41,7 +41,7 @@ final readonly class DetectVoyagerUnmappedColumnsAction
             $found = [];
             foreach ($source->table($table)->select($candidates)->cursor() as $item) {
                 foreach ((array) $item as $field => $value) {
-                    if ($value === null || $value === '' || isset($found[$field])) {
+                    if (ImportVoyagerPostsAction::isUnset((string) $field, $value) || isset($found[$field])) {
                         continue;
                     }
 

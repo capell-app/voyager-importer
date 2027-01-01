@@ -6,6 +6,7 @@ namespace Capell\VoyagerImporter\Support;
 
 use Capell\Core\Enums\Install\InstallMode;
 use Capell\Core\Facades\CapellCore;
+use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
@@ -17,6 +18,8 @@ use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\ImportActor;
+use Capell\MigrationAssistant\Support\PublicRecords;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Actions\AssignVoyagerUserRolesAction;
 use Capell\VoyagerImporter\Actions\ConvertVoyagerSettingValueAction;
@@ -75,6 +78,14 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
         }
 
         $options = VoyagerImportOptions::fromArray($session->resolution_map);
+        $importer = $session->user_id === null ? null : auth()->guard()->getProvider()?->retrieveById($session->user_id);
+
+        // A command signs nobody in, so what this person may do on the site is asked about them by name.
+        ImportActor::run($importer, fn () => $this->executeEntities($session, $source, $options), $options->siteId);
+    }
+
+    private function executeEntities(ImportSession $session, DatabaseSourceManifest $source, VoyagerImportOptions $options): void
+    {
         $only = $options->only;
         if (in_array('roles', $only, true) && InstallMode::isEmbedded()) {
             throw new ImportRefusedException('Roles cannot be imported here, because this application has roles of its own. Import the other entities, then give people a role under People in Capell.');
@@ -571,6 +582,8 @@ final class VoyagerDbImportExecutor extends DatabaseImportSessionExecutor
                 $warnings = resolve(ResolveVoyagerPackageSkipsAction::class)->warnings($packageSkips);
                 if (DescribeImportDestinationAction::keepsImportsApart() && array_intersect(['pages', 'posts', 'translations'], $only) !== []) {
                     $warnings[] = (string) __('capell-voyager-importer::commands.waits_for_approval');
+                } elseif ($options->siteId !== null && array_intersect(['pages', 'posts', 'translations'], $only) !== [] && PublicRecords::importerMayNotPublish(new Page()->forceFill(['site_id' => $options->siteId, 'blueprint_id' => Page::getDefaultType(null)?->getKey()]))) {
+                    $warnings[] = (string) __('capell-voyager-importer::commands.waits_for_publisher');
                 }
 
                 $quietTranslationsSaved = false;

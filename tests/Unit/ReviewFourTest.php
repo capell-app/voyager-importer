@@ -286,18 +286,18 @@ it('lets a contributor converter map a foreign key to the imported page', functi
 
 it('imports a Voyager page with nullable fields and names the column it refuses otherwise', function (): void {
     $source = VoyagerFixture::load('lsp-schema');
-    $source->table('pages')->insert(['id' => 1, 'title' => 'Plain', 'slug' => 'plain', 'status' => 'INACTIVE', 'body' => null, 'excerpt' => null, 'image' => null, 'meta_title' => null, 'meta_description' => null, 'meta_keywords' => null, 'author_id' => null]);
-    $source->table('pages')->insert(['id' => 2, 'title' => 'Authored', 'slug' => 'authored', 'status' => 'ACTIVE', 'body' => '<p>Hello</p>', 'excerpt' => 'Summary', 'author_id' => 99]);
+    $source->table('pages')->insert(['id' => 1, 'title' => 'Plain', 'slug' => 'plain', 'status' => 'INACTIVE', 'body' => null, 'image' => null, 'meta_title' => null, 'meta_description' => null, 'meta_keywords' => null, 'author_id' => null]);
+    $source->table('pages')->insert(['id' => 2, 'title' => 'Authored', 'slug' => 'authored', 'status' => 'ACTIVE', 'body' => '<p>Hello</p>', 'meta_keywords' => 'Summary', 'author_id' => 99]);
     $site = reviewFourSite();
     $plain = reviewFourOptions(['--only' => 'pages', '--site-id' => (string) $site->id]);
 
     expect(Artisan::call('voyager-importer:import', $plain))->toBe(1)
-        ->and(Artisan::output())->toContain('Source page column "excerpt"')->and(Artisan::output())->not->toContain('Summary');
+        ->and(Artisan::output())->toContain('Source page column "meta_keywords"')->and(Artisan::output())->not->toContain('Summary');
     expect(Page::query()->where('site_id', $site->id)->count())->toBe(0);
 
     expect(Artisan::call('voyager-importer:import', [...$plain, '--skip-unmapped' => true]))->toBe(0);
     $result = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
     expect(data_get($result, 'entities.pages.created'))->toBe(2)
-        ->and(data_get($result, 'unmapped_fields'))->toContain('pages:2:author_id', 'pages:2:excerpt')
+        ->and(data_get($result, 'unmapped_fields'))->toContain('pages:2:author_id', 'pages:2:meta_keywords')
         ->and(PageUrl::query()->where('url', '/plain')->exists())->toBeTrue();
 });

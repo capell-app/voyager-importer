@@ -42,6 +42,7 @@ final class ImportVoyagerTranslationsAction
         /** @var array<string, VoyagerTranslationGroup> $groups */
         $groups = [];
         $unsupported = [];
+        $skippedFields = [];
         foreach (DB::connection($source->connection)->table('translations')->orderBy('id')->cursor() as $row) {
             $rowId = $row->id ?? null;
             try {
@@ -62,6 +63,24 @@ final class ImportVoyagerTranslationsAction
                     throw new ImportRefusedException('A source translation has invalid fields.');
                 }
 
+                if ($value === '' && $column !== 'title' && $column !== 'body') {
+                    // Voyager stores a row for every field of a translated record, filled in or not.
+                    $counts->record('skipped');
+
+                    continue;
+                }
+
+                if (! in_array($column, VoyagerTranslationGroup::COLUMNS, true)) {
+                    if (! $options->skipUnmapped && ($table === 'pages' || CapellCore::isPackageEnabled('capell-app/blog'))) {
+                        throw new ImportRefusedException('Source translation column "' . $column . '" has content that cannot yet be imported; use --skip-unmapped to report it instead.');
+                    }
+
+                    $counts->record('skipped');
+                    $skippedFields[] = 'translations:' . $table . ':' . $id . ':' . $column;
+
+                    continue;
+                }
+
                 $groupKey = json_encode([$table, (string) $id, $locale], JSON_THROW_ON_ERROR);
                 $group = $groups[$groupKey] ?? new VoyagerTranslationGroup($table, (string) $id, $locale, sourceId: is_string($rowId) || is_int($rowId) ? (string) $rowId : null);
                 $groups[$groupKey] = $group->add($column, $value);
@@ -70,7 +89,6 @@ final class ImportVoyagerTranslationsAction
             }
         }
 
-        $skippedFields = [];
         foreach ($groups as $groupKey => $group) {
             try {
                 if ($group->table === 'posts' && ! CapellCore::isPackageEnabled('capell-app/blog')) {
@@ -132,6 +150,13 @@ final class ImportVoyagerTranslationsAction
                     },
                 );
                 $counts->record($result->outcome, $group->count());
+                if ($result->outcome === 'conflict') {
+                    // The address of a text that was changed here may have changed with it, so both stay.
+                    $skippedFields[] = 'translations:' . $group->table . ':' . $group->foreignKey . ':text kept (changed in Capell)';
+
+                    continue;
+                }
+
                 if (in_array($result->outcome, ['created', 'updated'], true)) {
                     $translation = Translation::query()->withoutGlobalScopes()->findOrFail($result->targetId);
                     $changes[] = new DatabaseRollbackChange($translation, $result->beforeImage, $result);

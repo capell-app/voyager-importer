@@ -68,7 +68,7 @@ it('reports that quiet user imports do not create activity-log entries', functio
     $source = VoyagerFixture::load('1.8.0');
     $source->table('users')->insert(['id' => 114, 'name' => 'Fixture', 'email' => 'activity@example.test', 'password' => 'synthetic']);
     expect(Artisan::call('voyager-importer:import', ['--execute' => true, '--force' => true, '--source-label' => 'activity', '--no-interaction' => true, '--connection' => 'voyager_fixture', '--only' => 'users', '--json' => true]))->toBe(0)
-        ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'warnings'))->toContain('Activity-log entries are not written for quietly imported users or translations.');
+        ->and(data_get(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'warnings.0'))->toContain('Activity-log entries are not written');
 });
 
 it('resumes a validated session with its saved source and selection', function (): void {

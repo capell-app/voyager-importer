@@ -31,6 +31,7 @@ use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Support\VoyagerContributorRegistry;
 use Capell\VoyagerImporter\Support\VoyagerDbImportExecutor;
 use Capell\VoyagerImporter\Support\VoyagerLegacySourceKeyException;
+use Capell\VoyagerImporter\Support\VoyagerMediaReferences;
 use Capell\VoyagerImporter\Support\VoyagerRoleSafety;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
 use Capell\VoyagerImporter\Support\VoyagerUrlConflicts;
@@ -44,12 +45,12 @@ use Throwable;
 final class ImportVoyagerCommand extends Command
 {
     /** Valued options the dedicated child receives exactly as given. */
-    private const array FORWARDED_VALUES = ['write-plan-digest', 'connection', 'source-label', 'only', 'site-id', 'locale-map', 'role-map', 'post-url-prefix', 'actor-id', 'url-conflict', 'page-layout', 'page-blueprint', 'article-layout', 'article-blueprint', 'session'];
+    private const array FORWARDED_VALUES = ['write-plan-digest', 'connection', 'source-label', 'only', 'site-id', 'locale-map', 'role-map', 'post-url-prefix', 'actor-id', 'url-conflict', 'page-layout', 'page-blueprint', 'article-layout', 'article-blueprint', 'source-url', 'session'];
 
     /** Flags the dedicated child receives; it refuses any that in-place imports do not support. */
     private const array FORWARDED_FLAGS = ['repoint-source', 'new-source', 'json', 'publish-from-source-status', 'skip-unmapped', 'execute', 'force'];
 
-    protected $signature = 'voyager-importer:import {--in-place} {--in-place-process} {--dedicated} {--write-plan-digest=} {--connection=} {--source-label=} {--repoint-source} {--new-source} {--json} {--only=} {--site-id=} {--locale-map=} {--role-map=} {--post-url-prefix=} {--actor-id=} {--publish-from-source-status} {--skip-unmapped} {--url-conflict=} {--page-layout=} {--page-blueprint=} {--article-layout=} {--article-blueprint=} {--session=} {--execute} {--force}';
+    protected $signature = 'voyager-importer:import {--in-place} {--in-place-process} {--dedicated} {--write-plan-digest=} {--connection=} {--source-label=} {--repoint-source} {--new-source} {--json} {--only=} {--site-id=} {--locale-map=} {--role-map=} {--post-url-prefix=} {--actor-id=} {--publish-from-source-status} {--skip-unmapped} {--url-conflict=} {--page-layout=} {--page-blueprint=} {--article-layout=} {--article-blueprint=} {--source-url=} {--session=} {--execute} {--force}';
 
     #[Override]
     public function getDescription(): string
@@ -76,8 +77,16 @@ final class ImportVoyagerCommand extends Command
             return self::FAILURE;
         }
 
+        $sourceUrl = $this->option('source-url');
+        $sourceHost = is_string($sourceUrl) ? VoyagerMediaReferences::hostOf($sourceUrl) : null;
+        if ($sourceUrl !== null && $sourceHost === null) {
+            $this->error((string) __('capell-voyager-importer::commands.invalid_option', ['option' => 'source-url']));
+
+            return self::FAILURE;
+        }
+
         if ($this->option('in-place')) {
-            return $this->handleInPlace($only);
+            return $this->handleInPlace($only, $sourceHost);
         }
 
         if ($this->option('dedicated')) {
@@ -152,7 +161,7 @@ final class ImportVoyagerCommand extends Command
             return self::FAILURE;
         }
 
-        if ($sessionUuid !== null && (! is_string($sessionUuid) || $sessionUuid === '' || ! $this->option('execute') || $selected !== null || $this->option('site-id') !== null || $this->option('actor-id') !== null || $localeMap !== null || $roleMapOption !== null || $this->option('post-url-prefix') !== null || $this->option('url-conflict') !== null || $this->option('page-layout') !== null || $this->option('page-blueprint') !== null || $this->option('article-layout') !== null || $this->option('article-blueprint') !== null || $this->option('publish-from-source-status') || $this->option('skip-unmapped') || $this->option('repoint-source') || $this->option('new-source'))) {
+        if ($sessionUuid !== null && (! is_string($sessionUuid) || $sessionUuid === '' || ! $this->option('execute') || $selected !== null || $this->option('site-id') !== null || $this->option('actor-id') !== null || $localeMap !== null || $roleMapOption !== null || $this->option('post-url-prefix') !== null || $this->option('url-conflict') !== null || $this->option('page-layout') !== null || $this->option('page-blueprint') !== null || $this->option('article-layout') !== null || $this->option('article-blueprint') !== null || $sourceUrl !== null || $this->option('publish-from-source-status') || $this->option('skip-unmapped') || $this->option('repoint-source') || $this->option('new-source'))) {
             $this->error((string) __('capell-voyager-importer::commands.invalid_option', ['option' => 'session']));
 
             return self::FAILURE;
@@ -171,7 +180,7 @@ final class ImportVoyagerCommand extends Command
 
             $session = null;
             $scopeSkipped = [];
-            if ($sessionUuid === null && $preview->isEmpty($preview->handle(DB::connection($connection), $only))) {
+            if ($sessionUuid === null && $preview->isEmpty($preview->handle(DB::connection($connection), $only, $sourceHost))) {
                 $this->error((string) __('capell-voyager-importer::commands.nothing_to_import'));
 
                 return self::FAILURE;
@@ -215,6 +224,7 @@ final class ImportVoyagerCommand extends Command
                         'page_blueprint' => $this->option('page-blueprint'),
                         'article_layout' => $this->option('article-layout'),
                         'article_blueprint' => $this->option('article-blueprint'),
+                        'source_host' => $sourceHost,
                     ]);
                 }
 
@@ -296,6 +306,7 @@ final class ImportVoyagerCommand extends Command
                     $this->line(json_encode($result, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
                 } else {
                     $this->info((string) __('capell-voyager-importer::commands.execution_completed', ['session' => $session->uuid]));
+                    $this->showResult($summary);
                     $warnings = $summary['warnings'] ?? [];
                     if (is_array($warnings)) {
                         foreach ($warnings as $warning) {
@@ -344,7 +355,7 @@ final class ImportVoyagerCommand extends Command
             }
         }
 
-        $counts = $preview->handle(DB::connection($connection), $only);
+        $counts = $preview->handle(DB::connection($connection), $only, $sourceHost);
         $refusedRoles = ($only === [] || in_array('roles', $only, true)) ? resolve(VoyagerRoleSafety::class)->refused(DB::connection($connection), $roleMap) : [];
         $previewLocaleMap = [];
         if (is_string($localeMap)) {
@@ -460,8 +471,46 @@ final class ImportVoyagerCommand extends Command
         return self::SUCCESS;
     }
 
+    /**
+     * What came over and what did not, so that a run without --json does not hide a page that was left alone.
+     *
+     * @param  array<array-key, mixed>  $summary
+     */
+    private function showResult(array $summary): void
+    {
+        $rows = [];
+        foreach (is_array($summary['entities'] ?? null) ? $summary['entities'] : [] as $entity => $counts) {
+            $row = [(string) $entity];
+            foreach (['created', 'updated', 'skipped', 'conflict'] as $outcome) {
+                $count = is_array($counts) ? ($counts[$outcome] ?? 0) : 0;
+                $row[] = is_int($count) ? (string) $count : '0';
+            }
+
+            $rows[] = $row;
+        }
+
+        $this->table([
+            (string) __('capell-voyager-importer::commands.entity'),
+            (string) __('capell-voyager-importer::commands.result_created'),
+            (string) __('capell-voyager-importer::commands.result_updated'),
+            (string) __('capell-voyager-importer::commands.result_skipped'),
+            (string) __('capell-voyager-importer::commands.result_conflict'),
+        ], $rows);
+
+        $left = array_values(array_filter(is_array($summary['unmapped_fields'] ?? null) ? $summary['unmapped_fields'] : [], is_string(...)));
+        if ($left === []) {
+            return;
+        }
+
+        $named = array_slice($left, 0, 20);
+        $this->warn((string) __('capell-voyager-importer::commands.left_behind', ['count' => count($left), 'fields' => implode(', ', $named)]));
+        if (count($left) > count($named)) {
+            $this->warn((string) __('capell-voyager-importer::commands.left_behind_more', ['count' => count($left) - count($named)]));
+        }
+    }
+
     /** @param list<string> $only */
-    private function handleInPlace(array $only): int
+    private function handleInPlace(array $only, ?string $sourceHost): int
     {
         if ((bool) $this->option('dedicated')) {
             return $this->launchDedicated();
@@ -474,7 +523,7 @@ final class ImportVoyagerCommand extends Command
                 throw new ImportRefusedException('In-place execution currently supports only settings. Users, contributors and other entities are not implemented.');
             }
 
-            foreach (['site-id', 'locale-map', 'role-map', 'post-url-prefix', 'publish-from-source-status', 'skip-unmapped', 'url-conflict', 'page-layout', 'page-blueprint', 'article-layout', 'article-blueprint', 'repoint-source', 'new-source'] as $name) {
+            foreach (['site-id', 'locale-map', 'role-map', 'post-url-prefix', 'publish-from-source-status', 'skip-unmapped', 'url-conflict', 'page-layout', 'page-blueprint', 'article-layout', 'article-blueprint', 'source-url', 'repoint-source', 'new-source'] as $name) {
                 if ((! $process || in_array($name, ['role-map', 'repoint-source', 'new-source'], true)) && $this->option($name) !== null && $this->option($name) !== false) {
                     throw new ImportRefusedException('This option is not supported for in-place settings.');
                 }
@@ -517,7 +566,7 @@ final class ImportVoyagerCommand extends Command
                     $options = VoyagerImportOptions::fromArray($saved->resolution_map);
                 } else {
                     $siteId = $this->option('site-id');
-                    $options = VoyagerImportOptions::fromArray(['only' => $only, 'site_id' => is_string($siteId) ? (int) $siteId : null, 'locale_map' => $localeMap, 'post_url_prefix' => $this->option('post-url-prefix'), 'publish_from_source_status' => (bool) $this->option('publish-from-source-status'), 'skip_unmapped' => (bool) $this->option('skip-unmapped'), 'url_conflict' => $this->option('url-conflict') ?? 'fail', 'page_layout' => $this->option('page-layout'), 'page_blueprint' => $this->option('page-blueprint'), 'article_layout' => $this->option('article-layout'), 'article_blueprint' => $this->option('article-blueprint')]);
+                    $options = VoyagerImportOptions::fromArray(['only' => $only, 'site_id' => is_string($siteId) ? (int) $siteId : null, 'locale_map' => $localeMap, 'post_url_prefix' => $this->option('post-url-prefix'), 'publish_from_source_status' => (bool) $this->option('publish-from-source-status'), 'skip_unmapped' => (bool) $this->option('skip-unmapped'), 'url_conflict' => $this->option('url-conflict') ?? 'fail', 'page_layout' => $this->option('page-layout'), 'page_blueprint' => $this->option('page-blueprint'), 'article_layout' => $this->option('article-layout'), 'article_blueprint' => $this->option('article-blueprint'), 'source_host' => $sourceHost]);
                 }
 
                 $result = resolve(RunDedicatedVoyagerImportAction::class)->handle($label, is_string($actor) ? (int) $actor : null, $options, (bool) $this->option('execute'), is_string($digest) ? $digest : null, is_string($session) ? $session : null);

@@ -19,6 +19,7 @@ use Capell\MigrationAssistant\Support\SourceKeyImporter;
 use Capell\VoyagerImporter\Data\VoyagerImportCounts;
 use Capell\VoyagerImporter\Data\VoyagerImportOptions;
 use Capell\VoyagerImporter\Data\VoyagerPageImportResult;
+use Capell\VoyagerImporter\Support\VoyagerPublicationDate;
 use Capell\VoyagerImporter\Support\VoyagerSourceRowException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -27,7 +28,7 @@ use Throwable;
 final class ImportVoyagerPagesAction
 {
     /** Source columns the importer writes itself; any other non-empty column needs a contributor mapping or --skip-unmapped. */
-    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'meta_title', 'meta_description', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
+    public const array MAPPED_COLUMNS = ['id', 'title', 'body', 'status', 'slug', 'meta_title', 'meta_description', 'excerpt', 'author_id', 'deleted_at', 'created_at', 'updated_at'];
 
     public function handle(ImportSession $session, DatabaseSourceManifest $source, VoyagerImportOptions $options): VoyagerPageImportResult
     {
@@ -122,6 +123,7 @@ final class ImportVoyagerPagesAction
                     throw new ImportRefusedException('A source page has an invalid meta title.');
                 }
 
+                $summary = is_string($row['excerpt'] ?? null) && trim($row['excerpt']) !== '' ? $row['excerpt'] : null;
                 $customSources = $columnMapper->sourceColumns('pages');
                 foreach ($row as $field => $fieldValue) {
                     if (! in_array($field, self::MAPPED_COLUMNS, true) && ! in_array($field, $customSources, true) && ($field !== 'template' || ! $templateMapped) && $fieldValue !== null && $fieldValue !== '') {
@@ -145,6 +147,15 @@ final class ImportVoyagerPagesAction
 
                 $data = ['title' => $title, 'body' => $body, 'status' => $status, 'deleted_at' => $deleted, 'publish' => $options->publishFromSourceStatus, 'site_id' => $site->id, 'language_id' => $site->language_id, 'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id, 'contributed' => $custom, ...$author['attributes']];
                 $key = $source->sourceKey((string) $id);
+                // Not part of the compared data: a page that came over before this date was kept stays as it is.
+                $createdAt = $row['created_at'] ?? null;
+                if ($deleted !== null && resolve(HasImportedVoyagerPageBeenEditedAction::class)->handle($session, 'page', $key, $site->id, Page::class)) {
+                    $counts->record('conflict');
+                    $skippedFields[] = 'pages:' . $id . ':kept (deleted on the old site, changed in Capell)';
+
+                    continue;
+                }
+
                 if ($deleted !== null) {
                     $urlChange = resolve(DeactivateImportedVoyagerUrlAction::class)->handle($session, $key, 'page-url', $site->id);
                     if ($urlChange !== null) {
@@ -158,15 +169,16 @@ final class ImportVoyagerPagesAction
                     $key,
                     $data,
                     Page::class,
-                    static function (Page $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author): Page {
+                    static function (Page $page) use ($title, $site, $pageLayout, $blueprint, $options, $status, $deleted, $custom, $author, $createdAt): Page {
+                        $page->forceFill(['site_id' => $site->id, 'blueprint_id' => $blueprint->id]);
                         $page->forceFill([
                             ...$custom,
                             ...$author['attributes'],
                             'uuid' => $page->exists ? $page->uuid : (string) Str::uuid(),
                             'name' => $title, 'site_id' => $site->id,
                             'layout_id' => $pageLayout->id, 'blueprint_id' => $blueprint->id,
-                            'visible_from' => $options->publishFromSourceStatus && in_array($status, ['ACTIVE', 'PUBLISHED', 'PUBLISH'], true)
-                                ? ($page->exists && ! PublishSentinel::isDraftValue($page->visible_from) ? $page->visible_from : now())
+                            'visible_from' => $options->publishFromSourceStatus && in_array($status, ['ACTIVE', 'PUBLISHED', 'PUBLISH'], true) && ! PublicRecords::importerMayNotPublish($page)
+                                ? ($page->exists && ! PublishSentinel::isDraftValue($page->visible_from) ? $page->visible_from : VoyagerPublicationDate::from($createdAt))
                                 : PublishSentinel::draftValue(),
                             'deleted_at' => $deleted,
                         ])->save();
@@ -189,7 +201,7 @@ final class ImportVoyagerPagesAction
                     $changes[] = new DatabaseRollbackChange($page, $result->beforeImage, $result);
                 }
 
-                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'meta' => ['description' => $description, ...($slug !== null ? ['slug' => $slug] : []), ...(array_key_exists('meta_title', $row) ? ['title' => $metaTitle] : [])]];
+                $translationData = ['title' => $title, 'content' => $body, 'language_id' => $site->language_id, 'translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'meta' => ['description' => $description, ...($slug !== null ? ['slug' => $slug] : []), ...(array_key_exists('meta_title', $row) ? ['title' => $metaTitle] : []), ...($summary !== null ? ['summary' => $summary] : [])]];
                 $translationResult = resolve(SourceKeyImporter::class)->import(
                     $session,
                     'page-translation',
@@ -199,7 +211,10 @@ final class ImportVoyagerPagesAction
                     static fn (Translation $translation): Translation => resolve(SaveImportedVoyagerTranslationAction::class)->handle($translation, $translationData, $page, $session->user_id),
                 );
                 if ($translationResult->outcome === 'conflict') {
-                    throw new ImportRefusedException('A destination page translation has changed.');
+                    // Somebody has worked on these words here. They stay, and the rest of the import goes on.
+                    $skippedFields[] = 'pages:' . $id . ':text kept (changed in Capell)';
+
+                    continue;
                 }
 
                 if (in_array($translationResult->outcome, ['created', 'updated'], true)) {

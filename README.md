@@ -6,11 +6,11 @@ Before Capell writes anything, you get a report of what your old Voyager databas
 
 Start with a restored copy of the Voyager database, meaning the old site's database loaded as a copy the import reads. Image and other files must already be copied onto the site's public storage folder. Posts need Blog installed and menus need Navigation.
 
-Pages and media move as site content, and redirects and translations can come across too. User accounts with their roles, and settings, move in a separate run. Password hashes are copied unchanged. Voyager's administrator and other privileged roles are refused unless you map them to a lower role. Custom tables, such as products or orders, stay behind unless a developer adds an importer for them. Each real run is recorded as a session you can roll back. Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand. Pages and posts arrive as drafts. With the publish option, rows that were published in Voyager are published in Capell too.
+Pages and media move as site content, and redirects and translations can come across too. User accounts with their roles move in a separate run. Voyager's settings stay behind. Password hashes are copied unchanged. Voyager's administrator and other privileged roles are refused unless you map them to a lower role. Custom tables, such as products or orders, stay behind unless a developer adds an importer for them. Each real run is recorded as a session you can roll back. Rollback leaves alone anything edited since the import, and the report lists changes you must undo by hand. Pages and posts arrive as drafts. With the publish option, rows that were published in Voyager are published in Capell too.
 
 - **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/marketplace/extensions/voyager-importer).
 - **Licence:** Published under MIT in `composer.json`.
-- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.92`, `capell-app/migration-assistant ^1.0.62`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
+- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0`, `capell-app/core ^1.0.92`, `capell-app/migration-assistant ^1.0.63`, `illuminate/support ^11.0|^12.0|^13.0`, `spatie/laravel-package-tools ^1.15`, `spatie/laravel-permission ^5.0|^6.0|^8.0`, `spatie/laravel-settings ^3.0`.
 - **Install:** `composer require capell-app/voyager-importer:@beta`.
 
 ## Quick Start
@@ -29,16 +29,17 @@ A typed contributor contract provides a place to describe host-specific mappings
 
 ## Limits And Pitfalls
 
-- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0`, `capell-app/core ^1.0.92`, `capell-app/migration-assistant ^1.0.62`.
+- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0`, `capell-app/core ^1.0.92`, `capell-app/migration-assistant ^1.0.63`.
 
 ## Screens And Workflow
 
-![Pages created by the Voyager import, listed as drafts](docs/screenshots/voyager-imported-pages.png)
+![Close-up of pages brought from Voyager](docs/screenshots/voyager-importer-close-up.webp)
 
-![Completed Voyager import session in Migration Assistant](docs/screenshots/voyager-import-session.png)
+![Pages created by the Voyager import, listed as drafts](docs/screenshots/voyager-imported-pages.png)
 
 - Pages created by the Voyager import, listed as drafts (admin).
 - Completed Voyager import session in Migration Assistant (admin).
+- Close-up of pages brought from Voyager (admin).
 
 ## Install Impact
 
